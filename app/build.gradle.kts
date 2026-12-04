@@ -130,7 +130,7 @@ dependencies {
     compileOnly(libs.rikka.hidden.stub)
 
     // 端侧语音识别：sherpa-onnx 官方预编译 AAR（含 JNI 与 onnxruntime）。
-    // 体积约 49 MB，按仓库约定不入库，由 scripts/fetch-asr-assets.sh 落地到 app/libs。
+    // 体积约 49 MB，按仓库约定不入库，由 scripts/fetch-asr-assets.py 落地到 app/libs。
     implementation(files("libs/sherpa-onnx-2.0.1.aar"))
 
     // 纯逻辑单测：预设授权边界（L2A 可放行、L2B 不可）。
