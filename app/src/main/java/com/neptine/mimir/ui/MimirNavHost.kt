@@ -1,9 +1,25 @@
 package com.neptine.mimir.ui
 
+import android.animation.ValueAnimator
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -20,6 +36,8 @@ import com.neptine.mimir.ui.screen.TakeoverScreen
 import com.neptine.mimir.ui.onboarding.Onboarding
 import com.neptine.mimir.ui.screen.HistoryScreen
 import com.neptine.mimir.ui.screen.TaskScreen
+import com.neptine.mimir.ui.theme.LocalMimirColors
+import com.neptine.mimir.ui.theme.MimirMotion
 
 /** 任务页：输入自然语言任务并创建。 */
 const val ROUTE_TASK = "task"
@@ -99,61 +117,99 @@ fun MimirNavHost(
         navController = navController,
         startDestination = startRoute,
         modifier = modifier,
+        // 每次导航时现读系统动画开关，不在启动时缓存；否则用户后来把动画缩放改回 1x，
+        // 应用仍会一直用 reduce-motion 的 120ms 交叉淡入，看起来像"没有转场"。
+        enterTransition = { enterFor(targetState, ValueAnimator.areAnimatorsEnabled()) },
+        exitTransition = { exitFor(targetState, ValueAnimator.areAnimatorsEnabled()) },
+        popEnterTransition = { popEnterFor(initialState, ValueAnimator.areAnimatorsEnabled()) },
+        popExitTransition = { popExitFor(initialState, ValueAnimator.areAnimatorsEnabled()) },
     ) {
         composable(ROUTE_TASK) {
-            TaskScreen(
-                onOpenTakeover = { taskId -> navController.navigate(routeTakeover(taskId)) },
-                onOpenSettings = { navController.navigateToTab(MimirTab.SETTINGS) },
-            )
+            PageSurface {
+                TaskScreen(
+                    onOpenTakeover = { taskId -> navController.navigate(routeTakeover(taskId)) },
+                    onOpenSettings = { navController.navigateToTab(MimirTab.SETTINGS) },
+                )
+            }
         }
         composable(ROUTE_HISTORY) {
-            HistoryScreen(
-                onCreateTask = { navController.navigateToTab(MimirTab.TASK) },
-                onOpenAudit = { taskId -> navController.navigate(routeAuditTask(taskId)) },
-            )
+            PageSurface {
+                HistoryScreen(
+                    onCreateTask = { navController.navigateToTab(MimirTab.TASK) },
+                    onOpenAudit = { taskId -> navController.navigate(routeAuditTask(taskId)) },
+                )
+            }
         }
         composable(ROUTE_AUDIT) {
-            AuditScreen(
-                onOpenEvent = { eventId -> navController.navigate(routeAuditEvent(eventId)) },
-                onOpenTaskReplay = { navController.navigate(routeAuditTask()) },
-            )
+            PageSurface {
+                AuditScreen(
+                    onOpenEvent = { eventId -> navController.navigate(routeAuditEvent(eventId)) },
+                    onOpenTaskReplay = { navController.navigate(routeAuditTask()) },
+                )
+            }
         }
         composable(
             route = ROUTE_AUDIT_EVENT,
             arguments = listOf(eventIdArgument()),
         ) {
-            AuditEventScreen(
-                onBack = { navController.popBackStack() },
-                onOpenTask = { taskId -> navController.navigate(routeAuditTask(taskId)) },
-            )
+            PageSurface {
+                AuditEventScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenTask = { taskId -> navController.navigate(routeAuditTask(taskId)) },
+                )
+            }
         }
         composable(
             route = ROUTE_AUDIT_TASK,
             arguments = listOf(taskIdArgument()),
         ) {
-            AuditTaskScreen(
-                onBack = { navController.popBackStack() },
-                onSelectTask = { taskId -> navController.navigate(routeAuditTask(taskId)) },
-            )
+            PageSurface {
+                AuditTaskScreen(
+                    onBack = { navController.popBackStack() },
+                    onSelectTask = { taskId -> navController.navigate(routeAuditTask(taskId)) },
+                )
+            }
         }
         composable(ROUTE_SETTINGS) {
-            SettingsScreen()
+            PageSurface { SettingsScreen() }
         }
         composable(ROUTE_MEMORY) {
-            MemoryScreen()
+            PageSurface { MemoryScreen() }
         }
         composable(ROUTE_CREDENTIALS) {
-            CredentialScreen()
+            PageSurface { CredentialScreen() }
         }
         composable(ROUTE_SCHEDULED) {
-            ScheduledTaskScreen()
+            PageSurface { ScheduledTaskScreen() }
         }
         composable(
             route = ROUTE_TAKEOVER,
             arguments = listOf(taskIdArgument()),
         ) {
-            TakeoverScreen(onBack = { navController.popBackStack() })
+            PageSurface {
+                TakeoverScreen(onBack = { navController.popBackStack() })
+            }
         }
+    }
+}
+
+/**
+ * 功能：给每个导航目的地铺一层不透明画布
+ * 参数：content 页面内容
+ * 返回：无
+ *
+ * 页面本身没有背景时，转场中旧页的组件会从新页的透明区域或缩放边缘露出来；
+ * 这层画布让淡入、横向压入和返回时新页都能完整盖住旧页，并在页面边界裁掉溢出。
+ */
+@Composable
+private fun PageSurface(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LocalMimirColors.current.canvas)
+            .clipToBounds(),
+    ) {
+        content()
     }
 }
 
@@ -176,3 +232,172 @@ private fun taskIdArgument() = navArgument(ARG_TASK_ID) {
 private fun eventIdArgument() = navArgument(ARG_EVENT_ID) {
     type = NavType.LongType
 }
+
+/**
+ * 功能：判断路由是否为二级页
+ * 参数：route 导航目的地注册路由或已匹配路由
+ * 返回：审计事件详情或按任务回放为 true
+ *
+ * 同时兼容注册模式串（audit/task?taskId={taskId}）与实际路由串（audit/task）。
+ */
+private fun String?.isSubPageRoute(): Boolean =
+    this == ROUTE_AUDIT_EVENT ||
+        this == ROUTE_AUDIT_TASK ||
+        this?.startsWith("audit/event/") == true ||
+        this?.startsWith("audit/task") == true
+
+/**
+ * 功能：判断路由是否为接管页
+ * 参数：route 导航目的地注册路由或已匹配路由
+ * 返回：接管页为 true
+ */
+private fun String?.isTakeoverRoute(): Boolean = this?.startsWith("takeover") == true
+
+/**
+ * 功能：进入目标页时使用的转场
+ * 参数：target 目标页；motionEnabled 系统是否允许动画
+ * 返回：进入转场；关闭动画时统一为短交叉淡入
+ */
+private fun enterFor(target: NavBackStackEntry, motionEnabled: Boolean): EnterTransition {
+    if (!motionEnabled) return fadeIn(tween(MimirMotion.reducedMs))
+    return when {
+        target.destination.route.isTakeoverRoute() -> takeoverEnter()
+        target.destination.route.isSubPageRoute() -> pageEnter()
+        else -> tabEnter()
+    }
+}
+
+/**
+ * 功能：离开当前页时使用的转场
+ * 参数：target 目标页（用于判断新页层级）；motionEnabled 系统是否允许动画
+ * 返回：退出转场；关闭动画时统一为短交叉淡出
+ */
+private fun exitFor(target: NavBackStackEntry, motionEnabled: Boolean): ExitTransition {
+    if (!motionEnabled) return fadeOut(tween(MimirMotion.reducedMs))
+    return when {
+        target.destination.route.isTakeoverRoute() -> parentExit()
+        target.destination.route.isSubPageRoute() -> parentPushExit()
+        else -> tabExit()
+    }
+}
+
+/**
+ * 功能：返回时目标页的进入转场
+ * 参数：initial 当前被弹出的页；motionEnabled 系统是否允许动画
+ * 返回：父页回归或同级 tab 淡入
+ */
+private fun popEnterFor(initial: NavBackStackEntry, motionEnabled: Boolean): EnterTransition {
+    if (!motionEnabled) return fadeIn(tween(MimirMotion.reducedMs))
+    return if (initial.destination.route.isSubPageRoute()) parentPopEnter() else tabEnter()
+}
+
+/**
+ * 功能：返回时当前页的退出转场
+ * 参数：initial 当前被弹出的页；motionEnabled 系统是否允许动画
+ * 返回：二级页/接管页的退出，或 tab 淡出
+ */
+private fun popExitFor(initial: NavBackStackEntry, motionEnabled: Boolean): ExitTransition {
+    if (!motionEnabled) return fadeOut(tween(MimirMotion.reducedMs))
+    return when {
+        initial.destination.route.isTakeoverRoute() -> takeoverPopExit()
+        initial.destination.route.isSubPageRoute() -> pagePopExit()
+        else -> tabExit()
+    }
+}
+
+/**
+ * 功能：一级页进入——纯 fade-through，同级页面不缩放
+ * 参数：无
+ * 返回：进入转场
+ *
+ * 之前用 0.98 的 scaleIn，页面本身没有不透明背景，缩小期间会露出上一页的组件；
+ * 一级页改成纯淡入后不再有"缩到屏幕中心"的观感。
+ */
+private fun tabEnter(): EnterTransition =
+    fadeIn(tween(MimirMotion.tabEnterMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：一级页退出——只淡出，避免整页缩小露出白边
+ * 参数：无
+ * 返回：退出转场
+ */
+private fun tabExit(): ExitTransition =
+    fadeOut(tween(MimirMotion.tabExitMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：二级页压入——从左侧移动 1/4 屏并淡入
+ * 参数：无
+ * 返回：进入转场
+ */
+private fun pageEnter(): EnterTransition =
+    slideInHorizontally(
+        animationSpec = tween(MimirMotion.pageMs, easing = MimirMotion.emphasizedDecelerate),
+        initialOffsetX = { -it / 4 },
+    ) + fadeIn(tween(MimirMotion.pageMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：父页被压入时的退场——向右轻移 1/12 屏并淡出
+ * 参数：无
+ * 返回：退出转场
+ */
+private fun parentPushExit(): ExitTransition =
+    slideOutHorizontally(
+        animationSpec = tween(MimirMotion.pageMs, easing = MimirMotion.emphasizedDecelerate),
+        targetOffsetX = { it / 12 },
+    ) + fadeOut(tween(MimirMotion.pageMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：二级页返回——向左退出，略快于压入
+ * 参数：无
+ * 返回：退出转场
+ */
+private fun pagePopExit(): ExitTransition =
+    slideOutHorizontally(
+        animationSpec = tween(MimirMotion.pagePopMs, easing = MimirMotion.emphasizedAccelerate),
+        targetOffsetX = { -it / 4 },
+    ) + fadeOut(tween(MimirMotion.pagePopMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：父页回归——从右侧移动 1/4 屏回位并淡入
+ * 参数：无
+ * 返回：进入转场
+ */
+private fun parentPopEnter(): EnterTransition =
+    slideInHorizontally(
+        animationSpec = tween(MimirMotion.pagePopMs, easing = MimirMotion.emphasizedDecelerate),
+        initialOffsetX = { it / 4 },
+    ) + fadeIn(tween(MimirMotion.pagePopMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：接管页进入——从底部升起 1/5 屏并淡入
+ * 参数：无
+ * 返回：进入转场
+ */
+private fun takeoverEnter(): EnterTransition =
+    slideInVertically(
+        animationSpec = tween(MimirMotion.takeoverMs, easing = MimirMotion.emphasizedDecelerate),
+        initialOffsetY = { it / 5 },
+    ) + fadeIn(tween(MimirMotion.takeoverMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：接管页退出——向底部落下并淡出
+ * 参数：无
+ * 返回：退出转场
+ */
+private fun takeoverPopExit(): ExitTransition =
+    slideOutVertically(
+        animationSpec = tween(MimirMotion.takeoverPopMs, easing = MimirMotion.emphasizedAccelerate),
+        targetOffsetY = { it / 5 },
+    ) + fadeOut(tween(MimirMotion.takeoverPopMs, easing = MimirMotion.standard))
+
+/**
+ * 功能：进入接管页时父页的退场——淡出并轻微缩小，让深色面接管
+ * 参数：无
+ * 返回：退出转场
+ */
+private fun parentExit(): ExitTransition =
+    fadeOut(tween(MimirMotion.pagePopMs, easing = MimirMotion.standard)) +
+        scaleOut(
+            animationSpec = tween(MimirMotion.pagePopMs, easing = MimirMotion.emphasizedAccelerate),
+            targetScale = 0.98f,
+        )

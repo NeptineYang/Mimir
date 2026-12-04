@@ -114,6 +114,9 @@ interface AuditDao {
      * 这是审计页的主查询：它回答"哪些操作需要人关心、属于哪条任务"，
      * 不要求用户先选任务。SQL 里过滤而不是在 UI 层筛，避免把整张审计表读进内存；
      * 筛选也用同一个查询的 mode 参数表达，避免为四种口径写四份投影。
+     *
+     * 决策词以实际写入为准：阻断是 BLOCKED，待确认是 NEED_CONFIRM；
+     * BLOCK / CONFIRM 是早期版本的行，保留兼容，否则筛选与徽标会漏数。
      */
     @Query(
         """
@@ -124,8 +127,8 @@ interface AuditDao {
         FROM audit a LEFT JOIN tasks t ON t.task_id = a.task_id
         WHERE (a.risk_level IN ('L2A', 'L2B') OR a.decision <> 'ALLOW')
           AND (:mode = 0
-               OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCK', 'DENY')))
-               OR (:mode = 2 AND a.decision = 'CONFIRM')
+               OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCKED', 'BLOCK', 'DENY')))
+               OR (:mode = 2 AND a.decision IN ('NEED_CONFIRM', 'CONFIRM'))
                OR (:mode = 3 AND a.outcome IS NOT NULL AND a.outcome <> 'SUCCESS'))
         ORDER BY a.ts DESC, a.id DESC
         LIMIT :limit OFFSET :offset
@@ -146,12 +149,33 @@ interface AuditDao {
         SELECT COUNT(*) FROM audit a
         WHERE (a.risk_level IN ('L2A', 'L2B') OR a.decision <> 'ALLOW')
           AND (:mode = 0
-               OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCK', 'DENY')))
-               OR (:mode = 2 AND a.decision = 'CONFIRM')
+               OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCKED', 'BLOCK', 'DENY')))
+               OR (:mode = 2 AND a.decision IN ('NEED_CONFIRM', 'CONFIRM'))
                OR (:mode = 3 AND a.outcome IS NOT NULL AND a.outcome <> 'SUCCESS'))
         """,
     )
     fun countRiskEvents(mode: Int): Flow<Int>
+
+    /**
+     * 功能：统计某时间起点之后的高危事件数（摘要胶囊用）
+     * 参数：mode 与 [observeRiskEvents] 相同的筛选口径；since 起始毫秒时间戳
+     * 返回：总条数流
+     *
+     * 与 [countRiskEvents] 同口径加时间窗：审计页胶囊要回答"近 7 天"，
+     * 全量计数会把几个月前的阻断也算进今天的摘要。
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM audit a
+        WHERE a.ts >= :since
+          AND (a.risk_level IN ('L2A', 'L2B') OR a.decision <> 'ALLOW')
+          AND (:mode = 0
+               OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCKED', 'BLOCK', 'DENY')))
+               OR (:mode = 2 AND a.decision IN ('NEED_CONFIRM', 'CONFIRM'))
+               OR (:mode = 3 AND a.outcome IS NOT NULL AND a.outcome <> 'SUCCESS'))
+        """,
+    )
+    fun countRiskEventsSince(mode: Int, since: Long): Flow<Int>
 
     /**
      * 功能：按主键观察单条审计

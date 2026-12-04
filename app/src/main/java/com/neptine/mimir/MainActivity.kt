@@ -48,6 +48,9 @@ class MainActivity : ComponentActivity() {
      */
     private val pendingTakeover = mutableStateOf<String?>(null)
 
+    /** 接管页沉浸态；true 时系统栏换浅色图标（黑底）。 */
+    private val immersive = mutableStateOf(false)
+
     /**
      * 功能：装配主题与导航图
      * 参数：savedInstanceState 系统保存的实例状态，可为空
@@ -55,6 +58,7 @@ class MainActivity : ComponentActivity() {
      *
      * targetSdk 36 在 Android 15+ 会强制全面屏，所以显式开启并统一声明浅色系统栏，
      * 免得各版本行为不一致。内边距由各页面自己按 statusBars / navigationBars 处理。
+     * 接管页黑底沉浸：路由上报沉浸态后重调 enableEdgeToEdge 换深色系统栏样式。
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -70,7 +74,16 @@ class MainActivity : ComponentActivity() {
                 MimirApp(
                     pendingTakeover = pendingTakeover,
                     onTakeoverHandled = { pendingTakeover.value = null },
+                    onImmersiveChanged = { immersive.value = it },
                 )
+                androidx.compose.runtime.LaunchedEffect(immersive.value) {
+                    val style = if (immersive.value) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
             }
         }
     }

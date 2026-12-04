@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import com.neptine.mimir.ui.theme.LocalMimirColors
 import com.neptine.mimir.ui.theme.MimirSpacing
 
@@ -18,8 +19,8 @@ import com.neptine.mimir.ui.theme.MimirSpacing
  *       valueColor 值颜色
  * 返回：无
  *
- * 值左对齐而不是右对齐：审计与配置里的值经常很长（包名、base_url、模型输出），
- * 右对齐会在换行后产生参差的锯齿。
+ * 值右对齐：Duet 的证据面板与元信息表都是"左灰字段名 / 右黑值"的账目形态，
+ * 长值换行后仍贴右缘，读作一列数字而不是参差的段落。
  */
 @Composable
 fun KeyValueRow(
@@ -38,7 +39,7 @@ fun KeyValueRow(
         Text(
             text = key,
             style = MaterialTheme.typography.bodyMedium,
-            color = LocalMimirColors.current.slate,
+            color = LocalMimirColors.current.bodyMuted,
             modifier = Modifier.weight(0.34f),
         )
         Text(
@@ -49,6 +50,7 @@ fun KeyValueRow(
                 MaterialTheme.typography.bodyMedium
             },
             color = valueColor,
+            textAlign = TextAlign.End,
             modifier = Modifier
                 .weight(0.66f)
                 .padding(start = MimirSpacing.sm),

@@ -16,6 +16,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
 
 /**
  * 端侧 OCR（设计文档 §2.3.2）。

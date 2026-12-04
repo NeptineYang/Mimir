@@ -1,11 +1,18 @@
 package com.neptine.mimir.device.selfhost
 
 import android.content.Context
+import android.database.ContentObserver
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import com.neptine.mimir.service.PrivilegeNotifier
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +57,46 @@ class PrivilegeMonitor @Inject constructor(
     @Volatile
     private var lastAttemptAt = 0L
 
+    /** 上次已提醒过的状态；只在状态变化时发通知，避免每次网络回调都弹。 */
+    @Volatile
+    private var lastAdvisedStatus: PrivilegeStatus? = null
+
+    /** 刷新非重入闸门；避免状态回调/页面 onStart/修复按钮同时触发多次磁盘与网络计算。 */
+    private val refreshing = AtomicBoolean(false)
+
+    /** 环境变化回调统一回主线程，避免在 binder/网络线程里读系统状态。 */
+    private val handler = Handler(Looper.getMainLooper())
+
+    /**
+     * Wi-Fi / 以太网出现或消失时重算状态。
+     *
+     * 只监听传输类型，不要求 INTERNET：连着没有外网的 Wi-Fi 时系统仍允许无线调试，
+     * 而 activeNetwork 可能已经是移动数据。
+     */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            handler.post { refresh() }
+        }
+
+        override fun onLost(network: Network) {
+            handler.post { refresh() }
+        }
+    }
+
+    /**
+     * 用户打开/系统关闭无线调试时重算状态。
+     *
+     * Wi-Fi 断开时 HyperOS 会把 adb_wifi_enabled 清 0；Wi-Fi 恢复后不会自动开回来，
+     * 用户重新打开开关时这里能立刻拉起壳进程，不需要切回应用再点一次。
+     */
+    private val adbSettingObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            refresh()
+        }
+    }
+
     init {
+        registerEnvironment()
         scope.launch {
             bridge.ready.collect { ready ->
                 if (ready) {
@@ -67,8 +113,33 @@ class PrivilegeMonitor @Inject constructor(
                 } else {
                     _status.value = compute()
                 }
+                adviseIfNeeded()
             }
         }
+    }
+
+    /**
+     * 功能：注册网络与无线调试开关监听（进程存活期间一直有效）
+     * 参数：无
+     * 返回：无
+     */
+    private fun registerEnvironment() {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        if (manager != null) {
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            runCatching { manager.registerNetworkCallback(request, networkCallback) }
+                .onFailure { Log.w(TAG, "注册网络监听失败：${it.message}") }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                Settings.Global.getUriFor(SETTING_ADB_WIFI_ENABLED),
+                false,
+                adbSettingObserver,
+            )
+        }.onFailure { Log.w(TAG, "注册无线调试开关监听失败：${it.message}") }
     }
 
     /**
@@ -77,14 +148,44 @@ class PrivilegeMonitor @Inject constructor(
      * 返回：无
      */
     fun refresh() {
-        // 配对状态由 prefs 决定，和界面是否打开设置页无关：不在这里对齐一次，
-        // 用户装完应用直接进任务页时会被误判成"还没配对"。
-        AdbPairingHub.refresh(context)
-        if (!bridge.isReady() && !starting.value) {
-            _status.value = compute()
+        if (!refreshing.compareAndSet(false, true)) return
+        try {
+            // 配对状态由 prefs 决定，和界面是否打开设置页无关：不在这里对齐一次，
+            // 用户装完应用直接进任务页时会被误判成"还没配对"。
+            AdbPairingHub.refresh(context)
+            if (bridge.isReady()) {
+                // 壳进程已就绪时不要把旧状态留在 WIRELESS_OFF 上，否则会误发一次提醒。
+                _status.value = PrivilegeStatus.READY
+            } else if (!starting.value) {
+                _status.value = compute()
+            }
+            adviseIfNeeded()
+            // 状态变了顺便尝试自启动：用户刚打开无线调试、或刚配对完成时都能立刻起来。
+            ensureStarted()
+        } finally {
+            refreshing.set(false)
         }
-        // 状态变了顺便尝试自启动：用户刚打开无线调试、或刚配对完成时都能立刻起来。
-        ensureStarted()
+    }
+
+    /**
+     * 功能：按状态变化发/收"无线调试被关闭"提醒
+     * 参数：无
+     * 返回：无
+     *
+     * 只在状态切换时动作：网络回调与开关回调可能连续触发多次，不能每次都弹。
+     * 应用没有 WRITE_SECURE_SETTINGS，也无法在没有 WLAN 关联时打开开关；
+     * 通知只负责把用户送到开发者选项，打开后由 [ensureStarted] 自动拉起。
+     */
+    private fun adviseIfNeeded() {
+        val current = _status.value
+        if (current == lastAdvisedStatus) return
+        lastAdvisedStatus = current
+        val notifier = PrivilegeNotifier(context)
+        if (current == PrivilegeStatus.WIRELESS_OFF) {
+            notifier.wirelessOff()
+        } else {
+            notifier.cancelWirelessOff()
+        }
     }
 
     /**
@@ -94,8 +195,20 @@ class PrivilegeMonitor @Inject constructor(
      */
     fun ensureStarted() {
         if (bridge.isReady() || starting.value) return
-        if (!AdbPairingHub.state.value.paired) return
-        if (!isWifiConnected() || !isWirelessDebuggingOn()) return
+        if (!AdbPairingHub.state.value.paired) {
+            // 没有密钥时不要把界面留在 SERVICE_DEAD；对齐到 NEED_PAIR，
+            // 用户才知道要去重新配对（设置页 / 配对通知）。
+            _status.value = compute()
+            adviseIfNeeded()
+            return
+        }
+        if (!isWifiConnected() || !isWirelessDebuggingOn()) {
+            // 环境不满足时把状态对齐到真实原因（NO_WIFI / WIRELESS_OFF），
+            // 否则界面会停在"服务已断开"，点修复也没有反馈。
+            _status.value = compute()
+            adviseIfNeeded()
+            return
+        }
 
         val now = System.currentTimeMillis()
         if (now - lastAttemptAt < RETRY_COOLDOWN_MS) return
@@ -132,18 +245,21 @@ class PrivilegeMonitor @Inject constructor(
     }
 
     /**
-     * 功能：判断是否连上了 Wi-Fi 或以太网
+     * 功能：判断是否连着 Wi-Fi 或以太网
      * 参数：无
-     * 返回：有可用局域网连接为 true
+     * 返回：存在对应传输类型的网络为 true
      *
-     * 无线调试必须挂在 WLAN/以太网上，纯蜂窝下系统开关会置灰。
+     * 不看 activeNetwork：连着没有外网的 Wi-Fi 时，默认网络可能已经切到移动数据，
+     * activeNetwork 上没有 WIFI 传输，但系统仍然允许无线调试。用 allNetworks
+     * 逐个看传输类型，才和系统的判据一致。
      */
     private fun isWifiConnected(): Boolean {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val capabilities = manager.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        return manager.allNetworks.any { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@any false
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        }
     }
 
     /**

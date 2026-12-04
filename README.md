@@ -152,4 +152,4 @@ python scripts/fake-llm-server.py
 
 项目源码采用 [Apache License 2.0](LICENSE)。
 
-`adblink` 包含 Shizuku 派生代码，采用 Apache License 2.0；Inter、Space Grotesk 和 Space Mono 字体采用 SIL Open Font License 1.1。相关归属和许可证见 [NOTICE](NOTICE) 与 [licenses/Fonts-OFL-1.1.txt](licenses/Fonts-OFL-1.1.txt)。构建时下载的 sherpa-onnx、模型及其他依赖仍遵循各自许可证。
+`adblink` 包含 Shizuku 派生代码，采用 Apache License 2.0；Inter 和 JetBrains Mono 字体采用 SIL Open Font License 1.1。相关归属和许可证见 [NOTICE](NOTICE) 与 [licenses/Fonts-OFL-1.1.txt](licenses/Fonts-OFL-1.1.txt)。构建时下载的 sherpa-onnx、模型及其他依赖仍遵循各自许可证。

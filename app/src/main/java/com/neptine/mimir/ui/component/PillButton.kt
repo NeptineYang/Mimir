@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -15,20 +15,80 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import com.neptine.mimir.ui.theme.LocalMimirColors
 import com.neptine.mimir.ui.theme.MimirRadius
 import com.neptine.mimir.ui.theme.MimirSpacing
 import com.neptine.mimir.ui.theme.hairlineWidth
 
+/** 胶囊按钮种类：主黑 / 次灰 / 描边 / 危险红 / 黑卡上的白 / 纯文字。 */
+enum class PillKind { Primary, Secondary, Outline, Danger, White, Ghost }
+
 /**
- * 功能：渲染主操作按钮（近黑胶囊）
+ * 功能：渲染胶囊按钮（Duet 六 kind × 三档高度 48/40/32）
+ * 参数：text 文案；onClick 点击回调；modifier 修饰符；kind 种类；height 高度；enabled 是否可用
+ * 返回：无
+ *
+ * 一屏最多一个黑色主胶囊；红色只给破坏性操作；Ghost 用于红字删除一类弱操作。
+ * 描边档用白填充：灰卡（canvasSofter）上透明底几乎看不出边界，白底 + 发丝线才像按钮。
+ */
+@Composable
+fun PillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    kind: PillKind = PillKind.Primary,
+    height: Dp = MimirSpacing.buttonLg,
+    enabled: Boolean = true,
+) {
+    val colors = LocalMimirColors.current
+    val shape = RoundedCornerShape(MimirRadius.pill)
+    val container = when {
+        !enabled -> colors.canvasSoft
+        kind == PillKind.Primary -> colors.primary
+        kind == PillKind.Secondary -> colors.canvasSoft
+        kind == PillKind.Danger -> colors.error
+        kind == PillKind.White -> colors.onDark
+        kind == PillKind.Outline -> colors.surface
+        else -> Color.Transparent
+    }
+    val content = when {
+        !enabled -> colors.muted
+        kind == PillKind.Primary || kind == PillKind.Danger -> colors.onDark
+        kind == PillKind.White -> colors.black
+        kind == PillKind.Ghost -> colors.ink
+        else -> colors.ink
+    }
+    val outline = when {
+        kind == PillKind.Outline && enabled -> colors.pressed
+        else -> Color.Transparent
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(container)
+            .border(width = hairlineWidth(), color = outline, shape = shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .height(height)
+            .padding(horizontal = MimirSpacing.xl),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = content,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 功能：渲染主操作按钮（黑胶囊 48dp，兼容旧调用点）
  * 参数：text 按钮文案；onClick 点击回调；modifier 修饰符；enabled 是否可用；
  *       disabledHint 不可用时的原因说明，紧贴按钮下方显示
  * 返回：无
  *
- * 禁用态不隐藏原因：本项目的多数按钮暂时不可用，是因为对应能力仍是 TODO。
- * 把原因写在旁边，比让按钮静默灰着更有用。
+ * 禁用态不隐藏原因：把原因写在旁边，比让按钮静默灰着更有用。
  */
 @Composable
 fun PrimaryPillButton(
@@ -39,23 +99,13 @@ fun PrimaryPillButton(
     disabledHint: String? = null,
 ) {
     val colors = LocalMimirColors.current
-    val shape = RoundedCornerShape(MimirRadius.pill)
     Column(modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .clip(shape)
-                .background(if (enabled) colors.primary else colors.ink.copy(alpha = 0.08f))
-                .clickable(enabled = enabled, onClick = onClick)
-                .heightIn(min = 44.dp)
-                .padding(horizontal = MimirSpacing.xxl, vertical = MimirSpacing.md),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (enabled) colors.onDark else colors.muted,
-            )
-        }
+        PillButton(
+            text = text,
+            onClick = onClick,
+            kind = PillKind.Primary,
+            enabled = enabled,
+        )
         if (!enabled && disabledHint != null) {
             Text(
                 text = disabledHint,
@@ -68,16 +118,10 @@ fun PrimaryPillButton(
 }
 
 /**
- * 功能：渲染次级操作按钮（描边胶囊）
+ * 功能：渲染次级操作按钮（兼容旧调用点：默认描边胶囊 32dp）
  * 参数：text 文案；onClick 点击回调；modifier 修饰符；enabled 是否可用；
- *       emphasis 是否用主色填充；color 指定强调色，非空时优先于 emphasis
+ *       emphasis 是否黑填充；color 指定文字色（破坏性红字走这里）
  * 返回：无
- *
- * 替代原来的"下划线文字链接"：下划线在长列表与深色带上都太弱，
- * 用户读不出"这里可以点"。现在统一为 1 物理像素描边的胶囊，
- * 与主按钮同一套圆角与高度，视觉重量靠"填充 vs 描边"区分，而不是靠有没有下划线。
- *
- * color 主要用于破坏性动作：描边与文字同色，不填充，避免删除按钮比主操作还抢眼。
  */
 @Composable
 fun TextActionButton(
@@ -90,36 +134,35 @@ fun TextActionButton(
 ) {
     val colors = LocalMimirColors.current
     val shape = RoundedCornerShape(MimirRadius.pill)
-    val accent = color ?: colors.ink
-    val contentColor = when {
+    val kind = when {
+        emphasis && color == null -> PillKind.Primary
+        color != null -> PillKind.Ghost
+        else -> PillKind.Outline
+    }
+    val content = when {
         !enabled -> colors.muted
-        emphasis && color == null -> colors.onDark
-        else -> accent
-    }
-    val container = when {
-        !enabled -> Color.Transparent
-        emphasis && color == null -> colors.primary
-        else -> Color.Transparent
-    }
-    val outline = when {
-        !enabled -> colors.borderLight
-        emphasis && color == null -> Color.Transparent
-        else -> accent.copy(alpha = 0.30f)
+        color != null -> color
+        kind == PillKind.Primary -> colors.onDark
+        else -> colors.ink
     }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(container)
-            .border(width = hairlineWidth(), color = outline, shape = shape)
+            .background(if (kind == PillKind.Primary && enabled) colors.primary else Color.Transparent)
+            .border(
+                width = hairlineWidth(),
+                color = if (kind == PillKind.Outline && enabled) colors.pressed else Color.Transparent,
+                shape = shape,
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .heightIn(min = 36.dp)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
+            .height(MimirSpacing.buttonSm)
+            .padding(horizontal = MimirSpacing.lg),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge,
-            color = contentColor,
+            color = content,
             maxLines = 1,
         )
     }

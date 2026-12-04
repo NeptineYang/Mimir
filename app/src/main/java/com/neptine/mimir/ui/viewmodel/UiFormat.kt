@@ -1,5 +1,6 @@
 package com.neptine.mimir.ui.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import com.neptine.mimir.agent.TaskSpecCodec
 import com.neptine.mimir.core.contract.RiskLevel
@@ -18,6 +19,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** 任务在列表里的展示模型；Composable 只吃它，不直接吃 Room 实体。 */
+@Immutable
 data class TaskRow(
     /** 任务标识。 */
     val taskId: String,
@@ -54,6 +56,7 @@ data class TaskRow(
 )
 
 /** 审计步骤的展示模型；只保留回放页真正渲染的字段。 */
+@Immutable
 data class AuditRow(
     /** 行主键。 */
     val id: Long,

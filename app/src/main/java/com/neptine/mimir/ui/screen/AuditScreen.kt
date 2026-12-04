@@ -1,7 +1,9 @@
 package com.neptine.mimir.ui.screen
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,26 +11,35 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neptine.mimir.data.db.dao.AuditEventRow
 import com.neptine.mimir.ui.component.EmptyState
-import com.neptine.mimir.ui.component.MimirListRow
+import com.neptine.mimir.ui.component.FilterChips
+import com.neptine.mimir.ui.component.LoadingBlock
+import com.neptine.mimir.ui.component.MimirHairline
 import com.neptine.mimir.ui.component.MimirPageHeader
-import com.neptine.mimir.ui.component.MonoLabel
+import com.neptine.mimir.ui.component.MascotExpression
+import com.neptine.mimir.ui.component.MascotSummaryCapsule
 import com.neptine.mimir.ui.component.Pager
-import com.neptine.mimir.ui.component.RiskChip
-import com.neptine.mimir.ui.component.SectionBlock
-import com.neptine.mimir.ui.component.StatusChip
+import com.neptine.mimir.ui.component.RiskBars
+import com.neptine.mimir.ui.component.SectionHeader
+import com.neptine.mimir.ui.component.StatusGlyph
+import com.neptine.mimir.ui.component.StatusShape
 import com.neptine.mimir.ui.component.TextActionButton
 import com.neptine.mimir.ui.i18n.t
 import com.neptine.mimir.ui.theme.LocalMimirColors
+import com.neptine.mimir.ui.theme.MimirRadius
 import com.neptine.mimir.ui.theme.MimirSpacing
 import com.neptine.mimir.ui.viewmodel.AuditEventsViewModel
 import com.neptine.mimir.ui.viewmodel.AuditFilter
@@ -38,18 +49,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import androidx.compose.runtime.getValue
 
 /**
- * 功能：审计页——按"高危操作"列事件，而不是先选任务
+ * 功能：审计页——高危事件流（按日期分组）+ 近 7 天摘要胶囊
  * 参数：onOpenEvent 打开某条事件的证据；onOpenTaskReplay 进入"按任务回放"次入口
  * 返回：无
  *
- * 两种看法的分工：
- * - 这里回答"最近哪些操作需要人确认/被阻断、它们属于哪条任务"；
- * - 完整的一条任务时间轴属于次入口，排障时才进去。
- *
- * 事件只显示摘要（目标、任务、步序、风险、处置），证据在详情里，
- * 避免列表本身又被字段淹没。
+ * 这里回答"最近哪些操作需要人确认/被阻断、它们属于哪条任务"；
+ * 完整时间轴属于次入口。事件只显示摘要，证据在详情里。
  */
 @Composable
 fun AuditScreen(
@@ -59,105 +67,105 @@ fun AuditScreen(
     val viewModel: AuditEventsViewModel = hiltViewModel()
     val pageState by viewModel.pageState.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val weekSummary by viewModel.weekSummary.collectAsStateWithLifecycle()
     val colors = LocalMimirColors.current
 
-    Column(
+    // 进页即视为已查看：抽屉的未读红标在这里清零，之后新写入的事件才重新累计。
+    LaunchedEffect(Unit) { viewModel.markSeen() }
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = MimirSpacing.page),
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(horizontal = MimirSpacing.page),
     ) {
-        MimirPageHeader(
-            title = "审计".t(),
-            trailing = {
-                TextActionButton(text = "按任务回放".t(), onClick = onOpenTaskReplay)
-            },
-        )
+        item {
+            MimirPageHeader(
+                title = "审计".t(),
+                trailing = {
+                    Text(
+                        text = "按任务回放 →".t(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(MimirRadius.pill))
+                            .clickable(onClick = onOpenTaskReplay)
+                            .padding(horizontal = MimirSpacing.sm, vertical = MimirSpacing.xs),
+                    )
+                },
+            )
+        }
 
-        AuditFilterRow(selected = selectedFilter, onSelect = viewModel::setFilter)
+        item {
+            FilterChips(
+                options = AuditFilter.entries.map { it.label().t() },
+                selected = AuditFilter.entries.indexOf(selectedFilter),
+                onSelect = { viewModel.setFilter(AuditFilter.entries[it]) },
+            )
+        }
+
+        weekSummary?.let { (blocked, confirm) ->
+            item {
+                MascotSummaryCapsule(
+                    expression = MascotExpression.ElderAudit,
+                    title = "近 7 天 · %1\$d 次阻断 · %2\$d 次待确认".t(blocked, confirm),
+                    subtitle = "每条高危动作都经复核模型逐步核对".t(),
+                    modifier = Modifier.padding(top = MimirSpacing.md),
+                    mascotSize = 40.dp,
+                )
+            }
+        }
 
         val current = pageState
         when {
-            current == null -> Unit
-            current.total == 0 -> if (selectedFilter == AuditFilter.ALL) {
-                EmptyState(
-                    title = "还没有高危操作".t(),
-                    hint = "需要人确认、被阻断或失败的操作会出现在这里；每一条都能追溯到任务与证据。".t(),
-                )
-            } else {
-                EmptyState(
-                    title = "该筛选条件下没有事件".t(),
-                    hint = "换一个筛选条件，或查看全部。".t(),
-                    action = {
-                        TextActionButton(
-                            text = "查看全部".t(),
-                            onClick = { viewModel.setFilter(AuditFilter.ALL) },
-                        )
-                    },
-                )
+            current == null -> item { LoadingBlock(label = "正在读取审计…".t()) }
+            current.total == 0 -> item {
+                if (selectedFilter == AuditFilter.ALL) {
+                    EmptyState(
+                        title = "还没有高危操作".t(),
+                        hint = "需要人确认、被阻断或失败的操作会出现在这里；每一条都能追溯到任务与证据。".t(),
+                        mascot = MascotExpression.ElderAudit,
+                        mascotSize = 72.dp,
+                    )
+                } else {
+                    EmptyState(
+                        title = "该筛选条件下没有事件".t(),
+                        hint = "换一个筛选条件，或查看全部。".t(),
+                        mascot = MascotExpression.Sleepy,
+                        action = {
+                            TextActionButton(
+                                text = "查看全部".t(),
+                                onClick = { viewModel.setFilter(AuditFilter.ALL) },
+                            )
+                        },
+                    )
+                }
             }
             else -> {
-                SectionBlock(
-                    title = "高危操作".t(),
-                    modifier = Modifier.padding(top = MimirSpacing.md),
-                    trailing = { MonoLabel(text = "${current.total} EVENTS", color = colors.muted) },
-                ) {
-                    val today = LocalDate.now()
-                    var lastDate: LocalDate? = null
-                    current.rows.forEach { event ->
-                        val date = dayOf(event.timestamp)
-                        if (date != lastDate) {
-                            MonoLabel(
-                                text = dayLabel(date, today),
-                                modifier = Modifier.padding(
-                                    top = if (lastDate == null) MimirSpacing.xs else MimirSpacing.md,
-                                ),
-                            )
-                            lastDate = date
-                        }
+                val today = LocalDate.now()
+                var lastDate: LocalDate? = null
+                current.rows.forEach { event ->
+                    val date = dayOf(event.timestamp)
+                    if (date != lastDate) {
+                        item(key = "date-$date") { SectionHeader(title = dayLabel(date, today)) }
+                        lastDate = date
+                    }
+                    item(key = event.id) {
                         AuditEventListRow(event = event, onOpen = onOpenEvent)
                     }
                 }
-                Pager(
-                    page = current.page,
-                    pageCount = current.pageCount,
-                    onPrev = viewModel::goPrev,
-                    onNext = viewModel::goNext,
-                )
+                item {
+                    Pager(
+                        page = current.page,
+                        pageCount = current.pageCount,
+                        onPrev = viewModel::goPrev,
+                        onNext = viewModel::goNext,
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(MimirSpacing.huge))
-    }
-}
-
-/**
- * 功能：渲染筛选条（全部 / 仅阻断 / 仅确认 / 仅失败）
- * 参数：selected 当前口径；onSelect 选择回调
- * 返回：无
- *
- * 先筛后列：口径变化时由查询重新发流，不在界面层过滤列表——
- * 否则"筛选后为空"与"本来就没有"在界面上分不清。
- */
-@Composable
-private fun AuditFilterRow(
-    selected: AuditFilter,
-    onSelect: (AuditFilter) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = MimirSpacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(MimirSpacing.sm),
-    ) {
-        AuditFilter.entries.forEach { filter ->
-            TextActionButton(
-                text = filter.label().t(),
-                onClick = { onSelect(filter) },
-                emphasis = filter == selected,
-            )
-        }
+        item { Spacer(modifier = Modifier.height(MimirSpacing.huge)) }
     }
 }
 
@@ -169,8 +177,11 @@ private fun AuditFilter.label(): String = when (this) {
     AuditFilter.FAILED -> "仅失败"
 }
 
-/** 分组日期格式；跨年时也不会歧义。 */
-private val GROUP_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+/** 分组日期格式：月日，跨年事件另带年份。 */
+private val GROUP_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
+
+/** 分组日期格式（跨年）：带年份避免歧义。 */
+private val GROUP_DATE_FORMAT_YEAR: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日")
 
 /**
  * 功能：取时间戳所在的本地日期
@@ -183,22 +194,28 @@ private fun dayOf(millis: Long): LocalDate =
 /**
  * 功能：生成审计事件的分组标题
  * 参数：date 事件日期；today 当前日期
- * 返回：今天 / 昨天 / yyyy-MM-dd
+ * 返回：今天 · M月d日 / 昨天 · M月d日 / 日期
  */
 @Composable
-private fun dayLabel(date: LocalDate, today: LocalDate): String = when (date) {
-    today -> "今天".t()
-    today.minusDays(1) -> "昨天".t()
-    else -> date.format(GROUP_DATE_FORMAT)
+private fun dayLabel(date: LocalDate, today: LocalDate): String {
+    val suffix = if (date.year != today.year) {
+        date.format(GROUP_DATE_FORMAT_YEAR)
+    } else {
+        date.format(GROUP_DATE_FORMAT)
+    }
+    return when (date) {
+        today -> "今天 · %1\$s".t(suffix)
+        today.minusDays(1) -> "昨天 · %1\$s".t(suffix)
+        else -> suffix
+    }
 }
 
 /**
- * 功能：渲染一行审计事件
+ * 功能：渲染一行审计事件（形状 + 处置 + 风险条 + 时间 / 标题 / 来源与处置说明）
  * 参数：event 事件投影；onOpen 打开详情回调
  * 返回：无
  *
- * 标题取"目标文本 → 子目标 → 动作类型"：用户记得的是"点了去结算"，
- * 不是 "TAP"。任务原话放在第二行，保证每条事件都能追回来源。
+ * 标题取"目标文本 → 子目标 → 动作类型"：用户记得的是"点了去结算"，不是 "TAP"。
  */
 @Composable
 private fun AuditEventListRow(
@@ -209,41 +226,115 @@ private fun AuditEventListRow(
     val risk = parseRiskLevel(event.riskLevel)
     val title = event.targetText?.takeIf { it.isNotBlank() }
         ?: event.subGoal.takeIf { it.isNotBlank() }
-        ?: event.actionKind
+        ?: event.actionKind.takeIf { it.isNotBlank() }
+        ?: event.outcome
+        ?: event.decision
+    val shape = eventShape(event)
+    val label = eventLabel(event)
+    val labelColor = when (shape) {
+        StatusShape.BlockedSquare, StatusShape.FailedCross -> colors.error
+        else -> colors.ink
+    }
 
-    MimirListRow(
-        title = title,
-        leading = {
-            if (risk != null) {
-                RiskChip(level = risk)
-            } else {
-                StatusChip(text = event.riskLevel, fg = colors.slate)
-            }
-        },
-        note = event.taskTitle ?: event.taskId,
-        meta = "第 %1\$d 步 · %2\$s".t(event.stepIndex, formatTime(event.timestamp)),
-        trailing = {
-            StatusChip(text = event.decision, fg = decisionColor(event.decision))
-        },
-        onClick = { onOpen(event.id) },
-    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpen(event.id) }
+            .padding(vertical = MimirSpacing.md),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MimirSpacing.sm),
+        ) {
+            StatusGlyph(shape = shape, size = 12.dp)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                color = labelColor,
+            )
+            if (risk != null) RiskBars(level = risk)
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = formatTime(event.timestamp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink,
+            maxLines = 2,
+            modifier = Modifier.padding(top = MimirSpacing.xxs),
+        )
+        Row(
+            modifier = Modifier.padding(top = MimirSpacing.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "%1\$s · 步 %2\$d".t(event.taskTitle ?: event.taskId, event.stepIndex),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = dispositionText(event),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.bodyMuted,
+            )
+        }
+    }
+    MimirHairline()
 }
 
 /**
- * 功能：把处置结论映射为强调色
- * 参数：decision 处置结论
- * 返回：chip 使用的颜色
+ * 功能：把事件映射为形状图形
+ * 参数：event 事件投影
+ * 返回：形状；阻断红方块 / 确认菱形 / 失败红叉
+ */
+private fun eventShape(event: AuditEventRow): StatusShape = when {
+    isBlocked(event) -> StatusShape.BlockedSquare
+    isAwaitingConfirm(event) -> StatusShape.ConfirmDiamond
+    event.outcome != null && event.outcome != "SUCCESS" -> StatusShape.FailedCross
+    else -> StatusShape.ConfirmDiamond
+}
+
+/**
+ * 功能：判断事件是否被阻断
+ * 参数：event 事件投影
+ * 返回：true 表示阻断
  *
- * 颜色只做辅助，文字本身保留原始枚举，避免"颜色好看但读不出结论"。
+ * 当前写入值是 BLOCKED；BLOCK/DENY 是旧版本与本轮复核的取值，一并兼容。
+ */
+private fun isBlocked(event: AuditEventRow): Boolean =
+    event.decision == "BLOCKED" || event.decision == "BLOCK" || event.decision == "DENY"
+
+/** 功能：判断事件是否在等待人确认；参数：event 事件投影；返回：true 表示待确认。 */
+private fun isAwaitingConfirm(event: AuditEventRow): Boolean =
+    event.decision == "NEED_CONFIRM" || event.decision == "CONFIRM"
+
+/**
+ * 功能：事件处置短标签
+ * 参数：event 事件投影
+ * 返回：已阻断 / 需确认 / 失败 / 已确认
  */
 @Composable
-private fun decisionColor(decision: String): Color {
-    val colors = LocalMimirColors.current
-    return when (decision) {
-        "ALLOW" -> colors.deepGreen
-        "CONFIRM" -> colors.coral
-        "BLOCK", "DENY" -> colors.error
-        "RETRY" -> colors.slate
-        else -> colors.slate
-    }
+private fun eventLabel(event: AuditEventRow): String = when {
+    isBlocked(event) -> "已阻断".t()
+    isAwaitingConfirm(event) -> "需确认".t()
+    event.outcome != null && event.outcome != "SUCCESS" -> "失败".t()
+    else -> "已确认".t()
+}
+
+/**
+ * 功能：事件行尾的处置说明
+ * 参数：event 事件投影
+ * 返回：一句处置去向
+ */
+@Composable
+private fun dispositionText(event: AuditEventRow): String = when {
+    isBlocked(event) -> "已阻断，交给本人".t()
+    isAwaitingConfirm(event) -> "等待确认".t()
+    event.outcome != null && event.outcome != "SUCCESS" -> "失败 · %1\$s".t(event.outcome)
+    else -> "已确认".t()
 }

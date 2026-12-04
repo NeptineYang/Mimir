@@ -4,6 +4,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.neptine.mimir.R
@@ -11,34 +12,44 @@ import com.neptine.mimir.R
 /**
  * 是否为正文与标题启用打包字体。
  *
- * 打包的 Inter 只有拉丁字形，中文必然回落到系统字体。若真机上发现"Inter 的英文 + 系统中文字"
- * 对比过大（中文明显偏粗偏大），把这里置 false：正文与标题退回系统字体，只保留
- * SpaceGrotesk（大标题）与 SpaceMono（技术标签）两族，是最小割裂的退路。
+ * 打包的 Inter 变量字体只有拉丁字形，中文必然回落到系统字体（Noto Sans CJK SC）。
+ * 若真机上发现中英字面对比过大，把这里置 false：正文与标题退回系统字体，
+ * 只保留 JetBrains Mono（数字/技术值）一族，是最小割裂的退路。
  */
 private const val UseBundledText = true
 
 /**
- * 显示族：Space Grotesk。只用于纯拉丁与数字（品牌名、编号、NO SIGNAL 一类），
- * 含中文的标题一律走 InterText，否则中英字面差异会很明显。
+ * 功能：构造 Inter 变量字体的一个字重实例
+ * 参数：weight 字重数值（400/500/700）
+ * 返回：带 wght 轴变体设置的 Font
+ *
+ * 变量字体必须显式给 FontVariation，否则不同字重会落到同一个默认实例。
  */
-val SpaceGrotesk = FontFamily(
-    Font(R.font.space_grotesk_regular, FontWeight.Normal),
-    Font(R.font.space_grotesk_medium, FontWeight.Medium),
+private fun interInstance(weight: Int): Font = Font(
+    resId = R.font.inter_variable,
+    weight = FontWeight(weight),
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
 )
 
-/** 正文族：Inter。缺字时由系统 fallback 补中文。 */
+/**
+ * 正文族：Inter（变量字体 400/500/700）。缺字时由系统 fallback 补中文。
+ * 中文页标题也走这一族（headline 槽），保证中英混排字面一致。
+ */
 val InterText: FontFamily = if (UseBundledText) {
-    FontFamily(
-        Font(R.font.inter_regular, FontWeight.Normal),
-        Font(R.font.inter_medium, FontWeight.Medium),
-    )
+    FontFamily(interInstance(400), interInstance(500), interInstance(700))
 } else {
     FontFamily.Default
 }
 
-/** 技术标签族：Space Mono。只承载全大写 ASCII，中文标签不使用它。 */
-val SpaceMono = FontFamily(
-    Font(R.font.space_mono_regular, FontWeight.Normal),
+/**
+ * 展示族：Inter Display 角色由同一 Inter 变量字体承担（opsz+wght 轴）。
+ * 只用于纯拉丁与数字（统计大数字、编号、时间），含中文的标题一律走 InterText。
+ */
+val InterDisplay = FontFamily(interInstance(500), interInstance(700))
+
+/** 数字/技术值族：JetBrains Mono。承载 mono 13 的元数据、代码与标识。 */
+val JetBrainsMono = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
 )
 
 /**
@@ -46,58 +57,57 @@ val SpaceMono = FontFamily(
  * 参数：无
  * 返回：无
  *
- * 桌面设计稿的 96/72/60px 在手机上无法直接使用，按"首页一个超大标题、其余收敛"压到 44/36/30sp，
- * 字距按 -0.02em 的比例同步缩放。500 是全局最重字重，不打包 600/700——
- * 层次靠字号与留白，而不是靠加粗。
+ * 按 Duet tokens 落槽：页标题 30/700、区块标题 20/700、列表标题 16/500、
+ * 正文 14/400 行高 20、辅助 12/400、mono 13。display 槽仅限纯拉丁数字。
  */
 val MimirTypography = Typography(
     displayLarge = TextStyle(
-        fontFamily = SpaceGrotesk,
-        fontWeight = FontWeight.Normal,
-        fontSize = 44.sp,
-        lineHeight = 44.sp,
-        letterSpacing = (-1.0).sp,
+        fontFamily = InterDisplay,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.3).sp,
     ),
     displayMedium = TextStyle(
-        fontFamily = SpaceGrotesk,
-        fontWeight = FontWeight.Normal,
-        fontSize = 36.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.8).sp,
+        fontFamily = InterDisplay,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.2).sp,
     ),
     displaySmall = TextStyle(
-        fontFamily = SpaceGrotesk,
-        fontWeight = FontWeight.Normal,
-        fontSize = 30.sp,
-        lineHeight = 31.sp,
-        letterSpacing = (-0.6).sp,
+        fontFamily = InterDisplay,
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = 0.sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = InterText,
-        fontWeight = FontWeight.Normal,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.28).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = 0.sp,
     ),
     headlineMedium = TextStyle(
         fontFamily = InterText,
-        fontWeight = FontWeight.Normal,
+        fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
-        lineHeight = 29.sp,
-        letterSpacing = (-0.24).sp,
+        lineHeight = 30.sp,
+        letterSpacing = 0.sp,
     ),
     headlineSmall = TextStyle(
         fontFamily = InterText,
-        fontWeight = FontWeight.Normal,
+        fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         letterSpacing = 0.sp,
     ),
     titleLarge = TextStyle(
         fontFamily = InterText,
-        fontWeight = FontWeight.Normal,
+        fontWeight = FontWeight.Medium,
         fontSize = 18.sp,
-        lineHeight = 25.sp,
+        lineHeight = 24.sp,
         letterSpacing = 0.sp,
     ),
     titleMedium = TextStyle(
@@ -143,18 +153,18 @@ val MimirTypography = Typography(
         letterSpacing = 0.sp,
     ),
     labelMedium = TextStyle(
-        fontFamily = SpaceMono,
+        fontFamily = JetBrainsMono,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.28.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
     ),
     labelSmall = TextStyle(
-        fontFamily = SpaceMono,
+        fontFamily = JetBrainsMono,
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
         lineHeight = 15.sp,
-        letterSpacing = 0.22.sp,
+        letterSpacing = 0.sp,
     ),
 )
 
@@ -163,11 +173,10 @@ object MimirType {
 
     /**
      * 数字样式：等宽数字 + Medium 字重。
-     * 数值（步数、token、时间戳）单独成 Text，避免与中文混排后宽度随字数跳动，
-     * 也避免整串混排退化成"英文 Inter、中文系统字体"的两套字面。
+     * 数值（步数、token、时间戳）单独成 Text，避免与中文混排后宽度随字数跳动。
      */
     val Numeric = TextStyle(
-        fontFamily = SpaceGrotesk,
+        fontFamily = InterDisplay,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
@@ -175,12 +184,21 @@ object MimirType {
         fontFeatureSettings = "tnum",
     )
 
-    /** 品牌标识：大写、宽字距、极小字号，用于页眉左侧与页脚。 */
+    /** 技术值样式：JetBrains Mono 13，承载元数据、代码、标识（tap(#18)、T-0412）。 */
+    val Mono = TextStyle(
+        fontFamily = JetBrainsMono,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
+    )
+
+    /** 版本脚注：mono 小字号，用于抽屉底与设置页脚。 */
     val Brand = TextStyle(
-        fontFamily = SpaceMono,
+        fontFamily = JetBrainsMono,
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
         lineHeight = 15.sp,
-        letterSpacing = 1.6.sp,
+        letterSpacing = 0.5.sp,
     )
 }

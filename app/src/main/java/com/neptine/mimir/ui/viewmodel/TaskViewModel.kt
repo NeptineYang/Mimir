@@ -1,6 +1,7 @@
 package com.neptine.mimir.ui.viewmodel
 
 import android.content.Context
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
 import com.neptine.mimir.ui.i18n.tStatic
@@ -12,9 +13,11 @@ import com.neptine.mimir.core.contract.TaskState
 import com.neptine.mimir.data.config.ModelConfigRepository
 import com.neptine.mimir.data.db.dao.AuditDao
 import com.neptine.mimir.data.db.dao.TaskDao
+import com.neptine.mimir.data.db.entity.TaskEntity
 import com.neptine.mimir.observation.AuditScreenshotStore
 import com.neptine.mimir.service.AgentForegroundService
 import com.neptine.mimir.device.selfhost.PrivilegeMonitor
+import com.neptine.mimir.device.selfhost.PrivilegeStatus
 import com.neptine.mimir.ui.permission.PermissionReader
 import com.neptine.mimir.ui.permission.PermissionStatus
 import com.neptine.mimir.ui.permission.privilegeStatusText
@@ -27,10 +30,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -95,11 +101,15 @@ class TaskViewModel @Inject constructor(
 
     private val _input = MutableStateFlow("")
 
+    /** 引擎状态刷新的串行锁；collectLatest 取消旧任务时不会把新任务卡在旧读写里。 */
+    private val statusMutex = Mutex()
+
     init {
         // 特权状态是会自己变的（壳进程后起/被回收），一次性读取会让界面停在旧结论上；
-        // 这里订阅状态流，变了就重算一次门禁文案。
+        // 这里订阅状态流，变了就重算一次门禁文案。collectLatest 会取消上一次未完成的快照，
+        // 避免连续状态变化触发多个并发 binder 读取。
         viewModelScope.launch {
-            privilege.status.collect { refreshStatus() }
+            privilege.status.collectLatest { refreshEngineStatus() }
         }
     }
 
@@ -112,6 +122,12 @@ class TaskViewModel @Inject constructor(
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
 
     /**
+     * 上一轮进行中任务行；用于复用未变化的任务卡，避免每次 Room 发射都重建对象/解码缩略图。
+     * 只在 [activeTasks] 的 upstream（Dispatchers.Default）读改。
+     */
+    private var previousActiveRows: Map<String, TaskRow> = emptyMap()
+
+    /**
      * 未结束的任务。
      *
      * 只查非终态：历史记录在历史页，首页只回答"现在有哪些任务还在跑或等人"。
@@ -120,18 +136,35 @@ class TaskViewModel @Inject constructor(
      *
      * 每条任务带上最近一步的动作后截图：文字进度说不清"它现在停在哪一页"，
      * 一张缩略图能。缩略图按 220px 宽解码，不加载原图。
+     *
+     * 性能：状态/步数没变的任务直接复用上一行（含缩略图），不重查、不解码；
+     * 只有真正变化的任务才读 screenshot 与缩略图，任务页不会整列重组。
      */
     val activeTasks: StateFlow<List<TaskRow>?> = taskDao.observeActive()
         .map { tasks ->
-            tasks.map { task ->
-                val path = runCatching { auditDao.latestScreenshot(task.taskId) }.getOrNull()
-                val thumb = auditShots.loadThumb(path, THUMB_MAX_WIDTH)?.asImageBitmap()
-                task.toRow(thumb = thumb)
+            val rows = tasks.map { task ->
+                val previous = previousActiveRows[task.taskId]
+                if (previous != null && task.matchesRow(previous)) {
+                    previous
+                } else {
+                    task.toRow(thumb = loadActiveThumb(task.taskId))
+                }
             }
-                .sortedWith(compareBy({ statePriority(it.state) }, { it.createdAt }))
+            previousActiveRows = rows.associateBy { it.taskId }
+            rows.sortedWith(compareBy({ statePriority(it.state) }, { it.createdAt }))
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /**
+     * 功能：读取一条进行中任务的缩略图
+     * 参数：taskId 任务标识
+     * 返回：220px 缩略图；无截图或解码失败时为 null
+     */
+    private suspend fun loadActiveThumb(taskId: String): ImageBitmap? {
+        val path = runCatching { auditDao.latestScreenshot(taskId) }.getOrNull()
+        return auditShots.loadThumb(path, THUMB_MAX_WIDTH)?.asImageBitmap()
+    }
 
     /**
      * 本次运行里已经结束的任务。
@@ -158,7 +191,19 @@ class TaskViewModel @Inject constructor(
      * P5 未通过不算引擎离线——文本输入被 Guard 拦下是执行中的预期行为，不是环境没搭好。
      */
     fun refreshStatus() {
-        viewModelScope.launch {
+        viewModelScope.launch { refreshEngineStatus() }
+    }
+
+    /**
+     * 功能：读取一次引擎门禁状态（权限 + 模型），串行执行
+     * 参数：无
+     * 返回：无
+     *
+     * 用 Mutex 串行化：页面 onStart、修复按钮和特权状态流可能同时触发刷新，
+     * 多次 binder 读取既浪费也会让状态卡来回跳。
+     */
+    private suspend fun refreshEngineStatus() {
+        statusMutex.withLock {
             // Shizuku 的 pingBinder 与权限读取都是 binder 调用，放主线程会卡 UI（§5.3）
             val status = withContext(Dispatchers.IO) {
                 val permission = permissions.snapshot()
@@ -197,10 +242,19 @@ class TaskViewModel @Inject constructor(
     fun fixEngine() {
         when (_status.value.fix) {
             EngineFix.PRIVILEGE -> {
-                privilege.ensureStarted()
-                viewModelScope.launch {
-                    delay(PRIVILEGE_REFRESH_DELAY_MS)
-                    refreshStatus()
+                // 先按真实环境刷新；状态可能停在 SERVICE_DEAD，直接看旧状态会误路由。
+                privilege.refresh()
+                // 环境缺项直接送到对应系统页；否则重复点"修复"只会重算状态。
+                when (privilege.status.value) {
+                    PrivilegeStatus.NO_WIFI -> permissions.openWifiSettings()
+                    PrivilegeStatus.WIRELESS_OFF -> permissions.openDeveloperOptions()
+                    else -> {
+                        privilege.ensureStarted()
+                        viewModelScope.launch {
+                            delay(PRIVILEGE_REFRESH_DELAY_MS)
+                            refreshStatus()
+                        }
+                    }
                 }
             }
             EngineFix.ACCESSIBILITY -> permissions.openAccessibilitySettings()
@@ -288,3 +342,26 @@ private fun statePriority(state: TaskState?): Int = when (state) {
     TaskState.CREATED -> 2
     else -> 3
 }
+
+/**
+ * 功能：判断库里的任务是否与上一行展示内容一致
+ * 参数：row 上一轮的任务展示模型
+ * 返回：除缩略图与预算上限外，展示字段全部一致为 true
+ *
+ * 预算上限来自创建后不可覆盖的 specJson，任务期间不会变；
+ * 其余字段任一变化都必须重建 TaskRow。
+ */
+private fun TaskEntity.matchesRow(row: TaskRow): Boolean =
+    taskId == row.taskId &&
+        inputText == row.inputText &&
+        parseTaskState(state) == row.state &&
+        state == row.rawState &&
+        packageName == row.packageName &&
+        currentSubGoal == row.currentSubGoal &&
+        suspendReason == row.suspendReason &&
+        summary == row.summary &&
+        reasonCode == row.reasonCode &&
+        stepCount == row.stepCount &&
+        budgetModelCalls == row.budgetModelCalls &&
+        createdAt == row.createdAt &&
+        finishedAt == row.finishedAt

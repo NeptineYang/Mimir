@@ -1,7 +1,6 @@
 package com.neptine.mimir.ui.component
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.dp
 import com.neptine.mimir.ui.theme.LocalMimirColors
 import com.neptine.mimir.ui.theme.MimirRadius
 import com.neptine.mimir.ui.theme.MimirSpacing
@@ -50,12 +48,11 @@ fun MimirComposer(
     trailing: @Composable RowScope.() -> Unit,
 ) {
     val colors = LocalMimirColors.current
-    val shape = RoundedCornerShape(MimirRadius.md)
+    val shape = RoundedCornerShape(MimirRadius.input)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(color = colors.surface, shape = shape)
-            .border(width = 1.dp, color = colors.borderLight, shape = shape)
+            .background(color = colors.canvasSoft, shape = shape)
             .padding(MimirSpacing.lg),
     ) {
         BasicTextField(

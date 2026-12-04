@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationCompat.MessagingStyle
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import com.neptine.mimir.MainActivity
@@ -14,6 +15,9 @@ import com.neptine.mimir.ui.i18n.tStatic
 
 /** 特权服务通知渠道：配对码在这个渠道里输入。 */
 const val PRIVILEGE_CHANNEL_ID = "mimir_privilege_v1"
+
+/** 特权服务提醒渠道：无线调试被系统关闭时用，和配对输入分开。 */
+const val PRIVILEGE_ALERT_CHANNEL_ID = "mimir_privilege_alert_v1"
 
 /** 通知里回复配对码的 RemoteInput 键。 */
 const val PRIVILEGE_REPLY_KEY = "privilege_pairing_code"
@@ -66,6 +70,47 @@ class PrivilegeNotifier(private val context: Context) {
      * 返回：无
      */
     fun cancel() = manager.cancel(NOTIFICATION_ID)
+
+    /**
+     * 功能：提醒用户无线调试被系统关闭（Wi-Fi 断开时系统会自动关闭）
+     * 参数：无
+     * 返回：无
+     *
+     * 不自动替用户开：应用没有 WRITE_SECURE_SETTINGS，而且系统要求 WLAN 已关联。
+     * 点击回到 Mimir：应用进程活着，用户打开无线调试后环境监听才能立刻拉起壳进程；直接跳开发者选项会让应用进程不在，开关打开后没人接管。
+     */
+    fun wirelessOff() {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        ensureAlertChannel()
+        val text = "系统在 Wi-Fi 断开或重启后会关闭无线调试；点此打开 Mimir，按提示打开后会自动启动。".tStatic()
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            2,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        manager.notify(
+            ALERT_NOTIFICATION_ID,
+            NotificationCompat.Builder(context, PRIVILEGE_ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("特权服务需要重新打开无线调试".tStatic())
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(contentIntent)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .build(),
+        )
+    }
+
+    /**
+     * 功能：取消"无线调试被关闭"提醒
+     * 参数：无
+     * 返回：无
+     */
+    fun cancelWirelessOff() = manager.cancel(ALERT_NOTIFICATION_ID)
 
     /**
      * 功能：组装通知（含回复动作与点击打开应用）
@@ -147,8 +192,25 @@ class PrivilegeNotifier(private val context: Context) {
         manager.createNotificationChannel(channel)
     }
 
+    /**
+     * 功能：建立无线调试提醒渠道（已存在则不动）
+     * 参数：无
+     * 返回：无
+     */
+    private fun ensureAlertChannel() {
+        val channel = NotificationChannel(
+            PRIVILEGE_ALERT_CHANNEL_ID,
+            "特权服务提醒".tStatic(),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "无线调试被系统关闭时提醒你重新打开。".tStatic()
+        }
+        manager.createNotificationChannel(channel)
+    }
+
     private companion object {
         const val NOTIFICATION_ID = 4_002
+        const val ALERT_NOTIFICATION_ID = 4_003
 
         const val PROMPT_TEXT = "在系统「使用配对码配对设备」里读出 6 位数字，在下面回复即可。不用切回 Mimir。"
         const val PROGRESS_TEXT = "正在发现配对端口并握手，请稍候。"

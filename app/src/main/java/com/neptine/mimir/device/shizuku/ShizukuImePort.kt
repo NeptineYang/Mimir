@@ -10,6 +10,7 @@ import com.neptine.mimir.device.ImePort
 import com.neptine.mimir.service.MimirInputMethodService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
 
 /**
  * 文本输入端口的 Shizuku 实现（设计文档 §2.2 / §4.7）。

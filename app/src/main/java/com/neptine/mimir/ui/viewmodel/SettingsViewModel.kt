@@ -39,7 +39,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import javax.inject.Inject
 
@@ -448,6 +447,13 @@ class SettingsViewModel @Inject constructor(
     }.getOrDefault(packageName)
 
     fun fixPrivilege() {
+        // 环境状态可能停在 SERVICE_DEAD（曾经就绪过），先按真实环境刷新；
+        // 否则未配对时会一直走 ensureStarted 的静默早退，按钮看起来点了没反应。
+        privilege.refresh()
+        if (!AdbPairingHub.state.value.paired) {
+            startPairing()
+            return
+        }
         when (privilege.status.value) {
             PrivilegeStatus.NO_WIFI -> permissions.openWifiSettings()
             PrivilegeStatus.WIRELESS_OFF -> permissions.openDeveloperOptions()

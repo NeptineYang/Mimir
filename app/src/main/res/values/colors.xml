@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 应用图标底色：Cohere 的近黑主色，与 ui/theme/MimirColor.kt 的 primary 同值。 -->
-    <color name="ic_launcher_background">#17171C</color>
+    <!-- 应用图标底色：取素材图案自身的深色（#1C1B21）。前景图案完整放在安全区内，
+         底色与图案无缝衔接；暖白底会在启动器遮罩内形成一圈白边。 -->
+    <color name="ic_launcher_background">#1C1B21</color>
 </resources>

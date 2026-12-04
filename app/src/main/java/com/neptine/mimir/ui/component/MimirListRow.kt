@@ -14,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.neptine.mimir.ui.theme.LocalMimirColors
 import com.neptine.mimir.ui.theme.MimirSpacing
 
@@ -25,8 +24,8 @@ import com.neptine.mimir.ui.theme.MimirSpacing
  *       onClick 整行点击回调，为空表示不可点
  * 返回：无
  *
- * 用细线分隔而不是卡片：Cohere 的列表页（研究、博客）就是这种"罗列 + 规则线"的形态，
- * 一屏能容纳更多条目，也避免每段都变成卡片。
+ * 用发丝线分隔而不是卡片：列表页一屏容纳更多条目，
+ * 展开态的卡片感由调用方自己包灰底容器。
  */
 @Composable
 fun MimirListRow(
@@ -44,7 +43,7 @@ fun MimirListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(vertical = MimirSpacing.lg),
+                .padding(vertical = MimirSpacing.md),
             verticalAlignment = Alignment.Top,
         ) {
             if (leading != null) {
@@ -56,7 +55,7 @@ fun MimirListRow(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = LocalMimirColors.current.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

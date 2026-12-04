@@ -7,11 +7,13 @@ package com.neptine.mimir.device.shell
  * 的语义一变就 +1，app 收到不匹配的 binder 会直接要求对方退出，避免用到旧实现。
  * 变更记录：
  * - 1：首个版本，含 `shutdown()` 与 20 个设备层方法。
+ * - 2：attach 回执带 app 侧 lifeline binder；壳进程据此在 app 进程重启后重新交付，
+ *      不需要再走一次 adb。
  */
 object ShellProtocol {
 
     /** 交付协议版本。 */
-    const val PROTOCOL = 1
+    const val PROTOCOL = 2
 
     /**
      * 自建壳进程的进程名。
@@ -51,4 +53,7 @@ object ShellProtocol {
 
     /** 回执键：拒绝原因。 */
     const val KEY_REJECT = "reject"
+
+    /** 回执键：app 进程生命线；壳进程 linkToDeath，app 进程死亡后据此重交付。 */
+    const val KEY_LIFELINE = "lifeline"
 }

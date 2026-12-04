@@ -104,6 +104,33 @@ interface TaskDao {
     fun observeFinishedSince(since: Long): Flow<List<TaskEntity>>
 
     /**
+     * 功能：分页观察某个时间点之后结束的任务
+     * 参数：since 起始时间戳（含），0 表示不限；limit 每页条数；offset 跳过条数
+     * 返回：当前页任务的数据流，表变更时自动重发
+     *
+     * 历史页按页查询，避免把整表映射成 UI 模型；排序口径与 [observeFinishedSince] 一致。
+     */
+    @Query(
+        "SELECT * FROM tasks WHERE state IN " +
+            "('DONE','DONE_READBACK','COMPLETED_UNVERIFIED','VERIFIED_BY_HUMAN','FAILED','ABORTED') " +
+            "AND COALESCE(finished_at, updated_at) >= :since " +
+            "ORDER BY COALESCE(finished_at, updated_at) DESC LIMIT :limit OFFSET :offset",
+    )
+    fun observeFinishedPageSince(since: Long, limit: Int, offset: Int): Flow<List<TaskEntity>>
+
+    /**
+     * 功能：统计某个时间点之后结束的任务条数
+     * 参数：since 起始时间戳（含），0 表示不限
+     * 返回：条数的数据流，表变更时自动重发；用于算总页数
+     */
+    @Query(
+        "SELECT COUNT(*) FROM tasks WHERE state IN " +
+            "('DONE','DONE_READBACK','COMPLETED_UNVERIFIED','VERIFIED_BY_HUMAN','FAILED','ABORTED') " +
+            "AND COALESCE(finished_at, updated_at) >= :since",
+    )
+    fun countFinishedSince(since: Long): Flow<Int>
+
+    /**
      * 功能：取出所有未进入终态的任务，用于进程重启后的恢复
      * 参数：无
      * 返回：按创建时间升序的任务列表

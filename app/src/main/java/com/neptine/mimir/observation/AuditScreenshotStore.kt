@@ -3,6 +3,7 @@ package com.neptine.mimir.observation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -24,6 +25,15 @@ import kotlinx.coroutines.withContext
 class AuditScreenshotStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+
+    /**
+     * 任务卡缩略图缓存。
+     *
+     * 任务执行中 Room 会频繁发射任务行；如果每次都重新解码 WebP，
+     * 任务页会不断分配 Bitmap 并触发 GC。缓存只存 220px 级缩略图，不存原图。
+     * 不在淘汰时 recycle：界面可能仍持有同一个 Bitmap 的 ImageBitmap 包装。
+     */
+    private val thumbCache = LruCache<String, Bitmap>(THUMB_CACHE_ENTRIES)
 
     /**
      * 功能：保存一帧审计截图
@@ -66,6 +76,8 @@ class AuditScreenshotStore @Inject constructor(
      */
     suspend fun loadThumb(path: String?, maxWidth: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (path.isNullOrEmpty()) return@withContext null
+        val cacheKey = thumbKey(path, maxWidth)
+        thumbCache.get(cacheKey)?.let { return@withContext it }
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
@@ -77,7 +89,7 @@ class AuditScreenshotStore @Inject constructor(
                 path,
                 BitmapFactory.Options().apply { inSampleSize = sample },
             ) ?: return@withContext null
-            if (bitmap.width <= maxWidth) {
+            val result = if (bitmap.width <= maxWidth) {
                 bitmap
             } else {
                 val scaled = Bitmap.createScaledBitmap(
@@ -89,8 +101,17 @@ class AuditScreenshotStore @Inject constructor(
                 bitmap.recycle()
                 scaled
             }
+            thumbCache.put(cacheKey, result)
+            result
         }.getOrNull()
     }
+
+    /**
+     * 功能：生成缩略图缓存键
+     * 参数：path 截图绝对路径；maxWidth 期望宽度
+     * 返回：路径 + 宽度的唯一键
+     */
+    private fun thumbKey(path: String, maxWidth: Int): String = "$maxWidth@$path"
 
     /**
      * 功能：删除某任务的全部审计截图
@@ -101,6 +122,7 @@ class AuditScreenshotStore @Inject constructor(
      */
     suspend fun deleteTask(taskId: String) = withContext(Dispatchers.IO) {
         runCatching { taskDir(taskId).deleteRecursively() }
+        thumbCache.evictAll()
         Unit
     }
 
@@ -136,6 +158,7 @@ class AuditScreenshotStore @Inject constructor(
             maxBytes = MAX_TOTAL_BYTES,
             maxFiles = MAX_TOTAL_FILES,
         )
+        if (targets.isNotEmpty()) thumbCache.evictAll()
         deleteAll(targets)
     }
 
@@ -149,6 +172,7 @@ class AuditScreenshotStore @Inject constructor(
     suspend fun clear(keepTaskIds: Set<String>): AuditCleanupResult = withContext(Dispatchers.IO) {
         val root = ensureRoot()
         val targets = scan(root).filter { it.taskId !in keepTaskIds }
+        if (targets.isNotEmpty()) thumbCache.evictAll()
         deleteAll(targets)
     }
 
@@ -257,5 +281,8 @@ class AuditScreenshotStore @Inject constructor(
 
         /** 全部截图的文件数上限：2000。 */
         const val MAX_TOTAL_FILES = 2000
+
+        /** 任务卡缩略图内存缓存条数；每条 220px 宽，约 0.4MB。 */
+        const val THUMB_CACHE_ENTRIES = 16
     }
 }

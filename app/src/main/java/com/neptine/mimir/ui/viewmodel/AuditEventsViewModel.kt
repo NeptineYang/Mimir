@@ -1,5 +1,6 @@
 package com.neptine.mimir.ui.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neptine.mimir.data.db.dao.AuditDao
@@ -44,6 +45,7 @@ enum class AuditFilter(val mode: Int) {
  * @property pageCount 总页数；0 表示没有事件
  * @property total 筛选后的总条数
  */
+@Immutable
 data class AuditPage(
     val rows: List<AuditEventRow>,
     val page: Int,
@@ -63,6 +65,7 @@ data class AuditPage(
 @HiltViewModel
 class AuditEventsViewModel @Inject constructor(
     private val auditDao: AuditDao,
+    private val seen: AuditSeenStore,
 ) : ViewModel() {
 
     private val filter = MutableStateFlow(AuditFilter.ALL)
@@ -70,6 +73,16 @@ class AuditEventsViewModel @Inject constructor(
 
     /** 当前筛选口径，供界面高亮。 */
     val selectedFilter: StateFlow<AuditFilter> = filter.asStateFlow()
+
+    /**
+     * 近 7 天高危摘要（阻断数, 待确认数）；null 表示首帧尚未到达。
+     * 窗口起点在 VM 创建时取一次：页面会话内"近 7 天"口径稳定，不随重组漂移。
+     */
+    val weekSummary: StateFlow<Pair<Int, Int>?> = combine(
+        auditDao.countRiskEventsSince(1, weekStart()),
+        auditDao.countRiskEventsSince(2, weekStart()),
+    ) { blocked, confirm -> blocked to confirm }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** 当前页；null 表示首帧尚未到达。 */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -93,6 +106,17 @@ class AuditEventsViewModel @Inject constructor(
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /**
+     * 功能：把审计页标记为已查看，清空抽屉的未读徽标
+     * 参数：无
+     * 返回：无
+     *
+     * 页面每次进入都会调用；之后新写入的高危事件才会重新计入徽标。
+     */
+    fun markSeen() {
+        seen.markSeen()
+    }
 
     /**
      * 功能：切换筛选口径
@@ -123,5 +147,8 @@ class AuditEventsViewModel @Inject constructor(
     private companion object {
         /** 每页条数：一屏能扫完，又不至于翻页过频。 */
         const val PAGE_SIZE = 20
+
+        /** 功能：近 7 天窗口起点；参数：无；返回：毫秒时间戳。 */
+        fun weekStart(): Long = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
     }
 }

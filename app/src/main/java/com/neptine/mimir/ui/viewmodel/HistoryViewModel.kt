@@ -1,5 +1,6 @@
 package com.neptine.mimir.ui.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -69,6 +70,7 @@ enum class HistoryFilter {
  * @property pageCount 总页数；0 表示没有任务
  * @property total 当前筛选下的总条数
  */
+@Immutable
 data class HistoryPage(
     val rows: List<TaskRow>,
     val page: Int,
@@ -82,6 +84,7 @@ data class HistoryPage(
  * @property taskId 当前展开的任务；同一时刻只允许展开一条
  * @property steps 该任务的步骤摘要（不含证据字段）
  */
+@Immutable
 data class HistoryDetail(
     val taskId: String,
     val steps: List<AuditRow>,
@@ -107,35 +110,34 @@ class HistoryViewModel @Inject constructor(
     val selectedFilter: StateFlow<HistoryFilter> = filter.asStateFlow()
 
     /**
-     * 筛选后的全部任务；null 表示首帧尚未到达。
+     * 当前页；null 表示首帧尚未到达。
      *
-     * 筛选放在 SQL（observeFinishedSince），不在 UI 层过滤整表；
-     * 分页在拿到列表后切片——任务量级不大，且需要总数算页数。
+     * 筛选与分页都下推到 SQL：先数总数算出夹紧后的页码，再只查当前页，
+     * 不再为每一页映射整张终态任务表。总数随表变更重发，删除后页码会自动回落。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val filtered: StateFlow<List<TaskRow>?> = filter
-        .flatMapLatest { current ->
-            database.taskDao().observeFinishedSince(current.sinceMillis())
-                .map { list -> list.map { it.toRow() } }
+    val pageState: StateFlow<HistoryPage?> = combine(filter, page) { current, index ->
+        current to index
+    }
+        .flatMapLatest { (current, index) ->
+            val since = current.sinceMillis()
+            database.taskDao().countFinishedSince(since).flatMapLatest { total ->
+                val pageCount = if (total == 0) 0 else (total + PAGE_SIZE - 1) / PAGE_SIZE
+                val safePage = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                database.taskDao()
+                    .observeFinishedPageSince(since, PAGE_SIZE, safePage * PAGE_SIZE)
+                    .map { rows ->
+                        HistoryPage(
+                            rows = rows.map { it.toRow() },
+                            page = safePage,
+                            pageCount = pageCount,
+                            total = total,
+                        )
+                    }
+            }
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    /** 当前页；null 表示首帧尚未到达。 */
-    val pageState: StateFlow<HistoryPage?> = combine(filtered, page) { list, index ->
-        if (list == null) {
-            null
-        } else {
-            val pageCount = if (list.isEmpty()) 0 else (list.size + PAGE_SIZE - 1) / PAGE_SIZE
-            val safePage = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-            HistoryPage(
-                rows = list.drop(safePage * PAGE_SIZE).take(PAGE_SIZE),
-                page = safePage,
-                pageCount = pageCount,
-                total = list.size,
-            )
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**
      * 功能：切换时间筛选
@@ -164,13 +166,21 @@ class HistoryViewModel @Inject constructor(
     /**
      * 运行统计；null 表示首帧尚未到达。
      *
-     * 与任务列表分开收集：统计要读整张审计表，和列表绑在同一个 Flow 里会让
-     * 每次审计追加都重新映射一遍任务行（包括解析 spec_json）。
+     * 口径随时间筛选走：列表与统计同窗口，避免"列表 2 条、统计 30 条"的错觉。
+     * 审计行按 taskId 归属过滤而不是按时间截断——跨窗口任务的首试判定与
+     * 步耗时必须读它完整的审计链，否则 RESUMED 标记会被切掉。
      */
-    val stats: StateFlow<RunStats?> = combine(
-        database.taskDao().observeFinished(),
-        database.auditDao().observeStatsRows(),
-    ) { tasks, audits -> computeRunStats(tasks, audits) }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val stats: StateFlow<RunStats?> = filter
+        .flatMapLatest { current ->
+            combine(
+                database.taskDao().observeFinishedSince(current.sinceMillis()),
+                database.auditDao().observeStatsRows(),
+            ) { tasks, audits ->
+                val ids = tasks.map { it.taskId }.toSet()
+                computeRunStats(tasks, audits.filter { it.taskId in ids })
+            }
+        }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 

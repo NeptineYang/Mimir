@@ -86,6 +86,88 @@ object MimirIcons {
 
     /** 关闭。 */
     val Close: ImageVector = strokeIcon("Close", "M18 6 6 18", "m6 6 12 12")
+
+    /** 抽屉菜单：三条横线。 */
+    val Menu: ImageVector = strokeIcon("Menu", "M4 6h16", "M4 12h16", "M4 18h16")
+
+    /** 麦克风。 */
+    val Mic: ImageVector = strokeIcon(
+        "Mic",
+        "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z",
+        "M19 10v2a7 7 0 0 1-14 0v-2",
+        "M12 19v3",
+    )
+
+    /** 发送：向上箭头。 */
+    val ArrowUp: ImageVector = strokeIcon("ArrowUp", "m5 12 7-7 7 7", "M12 19V5")
+
+    /** 向右箭头。 */
+    val ArrowRight: ImageVector = strokeIcon("ArrowRight", "M5 12h14", "m12 5 7 7-7 7")
+
+    /** 锁。 */
+    val Lock: ImageVector = strokeIcon(
+        "Lock",
+        "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z",
+        "M7 11V7a5 5 0 0 1 10 0v4",
+    )
+
+    /** 播放。 */
+    val Play: ImageVector = strokeIcon("Play", "M6 3l14 9-14 9V3z")
+
+    /** 暂停。 */
+    val Pause: ImageVector = strokeIcon("Pause", "M14 4h4v16h-4z", "M6 4h4v16H6z")
+
+    /** 停止：实心感方框。 */
+    val Stop: ImageVector = strokeIcon("Stop", "M7 7h10v10H7z")
+
+    /** 上一步。 */
+    val SkipBack: ImageVector = strokeIcon("SkipBack", "M19 20 9 12l10-8v16z", "M5 19V5")
+
+    /** 下一步。 */
+    val SkipForward: ImageVector = strokeIcon("SkipForward", "M5 4l10 8-10 8V4z", "M19 5v14")
+
+    /** 重试 / 刷新：顺时针环箭。 */
+    val RotateCw: ImageVector = strokeIcon(
+        "RotateCw",
+        "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8",
+        "M21 3v5h-5",
+    )
+
+    /** 搜索。 */
+    val Search: ImageVector = strokeIcon("Search", "M11 3a8 8 0 1 0 0 16 8 8 0 1 0 0-16", "m21 21-4.34-4.34")
+
+    /** 加号。 */
+    val Plus: ImageVector = strokeIcon("Plus", "M5 12h14", "M12 5v14")
+
+    /** 勾。 */
+    val Check: ImageVector = strokeIcon("Check", "M20 6 9 17l-5-5")
+
+    /** 左折角。 */
+    val ChevronLeft: ImageVector = strokeIcon("ChevronLeft", "m15 18-6-6 6-6")
+
+    /** 右折角。 */
+    val ChevronRight: ImageVector = strokeIcon("ChevronRight", "m9 18 6-6-6-6")
+
+    /** 拖拽柄：两列圆点。 */
+    val GripVertical: ImageVector = strokeIcon(
+        "GripVertical",
+        "M9 5h.01", "M9 12h.01", "M9 19h.01",
+        "M15 5h.01", "M15 12h.01", "M15 19h.01",
+    )
+
+    /** 信息圆。 */
+    val Info: ImageVector = strokeIcon("Info", "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20", "M12 16v-4", "M12 8h.01")
+
+    /** 完成圆勾。 */
+    val CheckCircle: ImageVector = strokeIcon("CheckCircle", "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20", "m9 12 2 2 4-4")
+
+    /** 警示三角。 */
+    val TriangleAlert: ImageVector = strokeIcon(
+        "TriangleAlert",
+        "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3",
+        "M12 9v4",
+        "M12 17h.01",
+    )
 }
 
 /**

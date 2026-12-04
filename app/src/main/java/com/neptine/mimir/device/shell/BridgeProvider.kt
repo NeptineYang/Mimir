@@ -68,7 +68,11 @@ class BridgeProvider : ContentProvider() {
             runCatching { IMimirShell.Stub.asInterface(raw).shutdown() }
             return reject("duplicate")
         }
-        return Bundle().apply { putBoolean(ShellProtocol.KEY_ACCEPTED, true) }
+        return Bundle().apply {
+            putBoolean(ShellProtocol.KEY_ACCEPTED, true)
+            // 回执带上生命线：壳进程在 app 进程死亡后能自行重交付，不必再走 adb。
+            putBinder(ShellProtocol.KEY_LIFELINE, bridge.lifeline())
+        }
     }
 
     /**

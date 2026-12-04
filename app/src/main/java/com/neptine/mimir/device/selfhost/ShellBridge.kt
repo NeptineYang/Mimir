@@ -1,6 +1,7 @@
 package com.neptine.mimir.device.selfhost
 
 import android.content.Context
+import android.os.Binder
 import android.os.IBinder
 import android.util.Log
 import com.neptine.mimir.device.shell.IMimirShell
@@ -41,6 +42,22 @@ class ShellBridge @Inject constructor(
 
     /** 供界面与路由订阅的就绪状态。 */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    /**
+     * app 进程的生命线。
+     *
+     * 壳进程在 attach 回执里拿到它并 linkToDeath；app 进程被系统杀掉后 binder 死亡，
+     * 壳进程据此重新交付，不需要再走一次 adb（没 Wi-Fi 时这是唯一能恢复的路径）。
+     * 它只用于死亡通知，不承载任何业务调用。
+     */
+    private val lifeline = Binder()
+
+    /**
+     * 功能：取 app 进程生命线
+     * 参数：无
+     * 返回：随 app 进程存亡的 binder
+     */
+    fun lifeline(): IBinder = lifeline
 
     /**
      * 功能：取当前握手令牌（app 侧唯一真相）
