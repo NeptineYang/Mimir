@@ -108,7 +108,8 @@ interface AuditDao {
 
     /**
      * 功能：观察高危操作事件流，并按筛选口径收窄
-     * 参数：mode 0 全部 / 1 仅阻断 / 2 仅确认 / 3 仅失败；limit 每页条数；offset 跳过多少条
+     * 参数：mode 0 全部 / 1 仅阻断 / 2 仅确认 / 3 仅失败；failures 失败结论清单；
+     *       limit 每页条数；offset 跳过多少条
      * 返回：风险等级为 L2A/L2B，或处置结论不是 ALLOW 的审计行，按时间倒序
      *
      * 这是审计页的主查询：它回答"哪些操作需要人关心、属于哪条任务"，
@@ -117,6 +118,9 @@ interface AuditDao {
      *
      * 决策词以实际写入为准：阻断是 BLOCKED，待确认是 NEED_CONFIRM；
      * BLOCK / CONFIRM 是早期版本的行，保留兼容，否则筛选与徽标会漏数。
+     *
+     * 「仅失败」用调用方传入的失败清单，不用 `outcome <> 'SUCCESS'`：Agent 从不写 SUCCESS，
+     * 那样等于把每一行都算失败（真机审计页"全失败"实测）。
      */
     @Query(
         """
@@ -129,16 +133,16 @@ interface AuditDao {
           AND (:mode = 0
                OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCKED', 'BLOCK', 'DENY')))
                OR (:mode = 2 AND a.decision IN ('NEED_CONFIRM', 'CONFIRM'))
-               OR (:mode = 3 AND a.outcome IS NOT NULL AND a.outcome <> 'SUCCESS'))
+               OR (:mode = 3 AND a.outcome IN (:failures)))
         ORDER BY a.ts DESC, a.id DESC
         LIMIT :limit OFFSET :offset
         """,
     )
-    fun observeRiskEvents(mode: Int, limit: Int, offset: Int): Flow<List<AuditEventRow>>
+    fun observeRiskEvents(mode: Int, failures: List<String>, limit: Int, offset: Int): Flow<List<AuditEventRow>>
 
     /**
      * 功能：统计筛选后的高危事件总数
-     * 参数：mode 与 [observeRiskEvents] 相同的筛选口径
+     * 参数：mode 与 [observeRiskEvents] 相同的筛选口径；failures 失败结论清单
      * 返回：总条数流
      *
      * 分页条需要总页数；不先 COUNT 就得靠"多取一条探测下一页"，
@@ -151,14 +155,15 @@ interface AuditDao {
           AND (:mode = 0
                OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCKED', 'BLOCK', 'DENY')))
                OR (:mode = 2 AND a.decision IN ('NEED_CONFIRM', 'CONFIRM'))
-               OR (:mode = 3 AND a.outcome IS NOT NULL AND a.outcome <> 'SUCCESS'))
+               OR (:mode = 3 AND a.outcome IN (:failures)))
         """,
     )
-    fun countRiskEvents(mode: Int): Flow<Int>
+    fun countRiskEvents(mode: Int, failures: List<String>): Flow<Int>
 
     /**
      * 功能：统计某时间起点之后的高危事件数（摘要胶囊用）
-     * 参数：mode 与 [observeRiskEvents] 相同的筛选口径；since 起始毫秒时间戳
+     * 参数：mode 与 [observeRiskEvents] 相同的筛选口径；failures 失败结论清单；
+     *       since 起始毫秒时间戳
      * 返回：总条数流
      *
      * 与 [countRiskEvents] 同口径加时间窗：审计页胶囊要回答"近 7 天"，
@@ -172,10 +177,10 @@ interface AuditDao {
           AND (:mode = 0
                OR (:mode = 1 AND (a.risk_level = 'L2B' OR a.decision IN ('BLOCKED', 'BLOCK', 'DENY')))
                OR (:mode = 2 AND a.decision IN ('NEED_CONFIRM', 'CONFIRM'))
-               OR (:mode = 3 AND a.outcome IS NOT NULL AND a.outcome <> 'SUCCESS'))
+               OR (:mode = 3 AND a.outcome IN (:failures)))
         """,
     )
-    fun countRiskEventsSince(mode: Int, since: Long): Flow<Int>
+    fun countRiskEventsSince(mode: Int, failures: List<String>, since: Long): Flow<Int>
 
     /**
      * 功能：按主键观察单条审计
@@ -197,6 +202,29 @@ interface AuditDao {
      */
     @Query("SELECT * FROM audit WHERE task_id = :taskId AND action_kind <> '' ORDER BY id ASC")
     suspend fun actionsOf(taskId: String): List<AuditEntity>
+
+    /**
+     * 功能：取某任务注入过的记忆 v2 功能域
+     * 参数：taskId 任务标识
+     * 返回：去重后的 `memory_used` 值（形如 `skill|搜索`）；没有注入时为空列表
+     *
+     * 不能复用 [actionsOf]：它只返回动作行，而记忆注入是系统事件（action_kind 为空）。
+     */
+    @Query("SELECT DISTINCT memory_used FROM audit WHERE task_id = :taskId AND memory_used LIKE 'skill|%'")
+    suspend fun skillUsagesOf(taskId: String): List<String>
+
+    /**
+     * 功能：取某一步注入过的记忆 v2 功能域
+     * 参数：taskId 任务标识；stepIndex 步序（与审计的 step_idx 一致，从 1 开始）
+     * 返回：去重后的 `memory_used` 值（形如 `skill|搜索`）；该步没有注入时为空列表
+     *
+     * 用途是误用归因：只有"这一步确实用过某份经验"才可能把失败算到它头上。
+     */
+    @Query(
+        "SELECT DISTINCT memory_used FROM audit WHERE task_id = :taskId " +
+            "AND step_idx = :stepIndex AND memory_used LIKE 'skill|%'",
+    )
+    suspend fun skillUsagesAtStep(taskId: String, stepIndex: Int): List<String>
 
     /**
      * 功能：取某任务最近一张动作后截图

@@ -53,14 +53,19 @@ internal fun elementAtPoint(snapshot: ObservationSnapshot, normX: Int?, normY: I
  * 授权即自动失效。不用 hashCode：32 位的碰撞概率不足以承担授权绑定的责任。
  */
 internal fun paramsDigestOf(action: AgentAction.Do, snapshot: ObservationSnapshot): String {
+    val targetText = targetTextOf(action, snapshot)
+    // 坐标点击命中元素时，目标身份就是那个元素：此时坐标不再参与摘要。
+    // 否则模型从"点坐标"改成"点元素"会被当成另一个动作，一次性授权对不上，
+    // 同一个保存按钮会连续要求两次确认（真机日历任务实测）。
+    val coordinateIdentifies = targetText.isEmpty()
     val raw = listOf(
         action.kind.name,
         snapshot.packageName,
-        targetTextOf(action, snapshot),
+        targetText,
         action.text.orEmpty(),
         // 坐标点击必须把坐标算进摘要：同一个「空白处」不能因为页面重排就复用旧授权。
-        action.normX?.toString().orEmpty(),
-        action.normY?.toString().orEmpty(),
+        if (coordinateIdentifies) action.normX?.toString().orEmpty() else "",
+        if (coordinateIdentifies) action.normY?.toString().orEmpty() else "",
     ).joinToString("|")
     return MessageDigest.getInstance("SHA-256")
         .digest(raw.toByteArray())

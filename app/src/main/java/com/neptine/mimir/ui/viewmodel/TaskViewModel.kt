@@ -25,7 +25,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -46,9 +45,6 @@ import kotlinx.coroutines.withContext
  * 500 字覆盖"多步任务 + 约束条件"的完整描述，不再逼用户压缩句子。
  */
 private const val MAX_INPUT_LENGTH = 500
-
-/** 拉起特权服务后等它接入的时间（毫秒）。 */
-private const val PRIVILEGE_REFRESH_DELAY_MS = 3_000L
 
 /** 任务卡缩略图的最大宽度（像素）；只用于几十 dp 的展示位。 */
 private const val THUMB_MAX_WIDTH = 220
@@ -236,29 +232,13 @@ class TaskViewModel @Inject constructor(
      * 参数：无
      * 返回：无
      *
-     * 权限类缺项就地处理；模型未配置需要界面跳设置页，由调用方判断 [EngineFix.MODEL]。
-     * Shizuku 授权是系统弹窗，授予后等一小会儿再读一次状态，用户不必手动退出重进。
+     * 只处理能就地解决的缺项（无障碍）。特权服务未就绪与模型未配置都需要界面跳转，
+     * 由调用方判断 [EngineFix.PRIVILEGE] 与 [EngineFix.MODEL] 后进入对应页面。
      */
     fun fixEngine() {
         when (_status.value.fix) {
-            EngineFix.PRIVILEGE -> {
-                // 先按真实环境刷新；状态可能停在 SERVICE_DEAD，直接看旧状态会误路由。
-                privilege.refresh()
-                // 环境缺项直接送到对应系统页；否则重复点"修复"只会重算状态。
-                when (privilege.status.value) {
-                    PrivilegeStatus.NO_WIFI -> permissions.openWifiSettings()
-                    PrivilegeStatus.WIRELESS_OFF -> permissions.openDeveloperOptions()
-                    else -> {
-                        privilege.ensureStarted()
-                        viewModelScope.launch {
-                            delay(PRIVILEGE_REFRESH_DELAY_MS)
-                            refreshStatus()
-                        }
-                    }
-                }
-            }
             EngineFix.ACCESSIBILITY -> permissions.openAccessibilitySettings()
-            EngineFix.MODEL, EngineFix.NONE -> Unit
+            EngineFix.PRIVILEGE, EngineFix.MODEL, EngineFix.NONE -> Unit
         }
     }
 

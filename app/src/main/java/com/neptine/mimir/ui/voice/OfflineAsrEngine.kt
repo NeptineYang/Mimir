@@ -11,10 +11,10 @@ import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 
 /**
- * 端侧流式语音识别引擎（sherpa-onnx + 中文 zipformer transducer）。
+ * 端侧流式语音识别引擎（sherpa-onnx + 中英双语 zipformer transducer）。
  *
  * 模型放在 assets/asr 下随 APK 分发，识别全程在本机完成：音频不落盘、不出设备。
- * 进程内只建一个实例——加载 70 MB 级模型要数秒，重复创建会卡顿并叠加内存。
+ * 进程内只建一个实例——加载约 200 MB 级模型要更久，重复创建会卡顿并叠加内存。
  */
 internal object OfflineAsrEngine {
 
@@ -23,16 +23,17 @@ internal object OfflineAsrEngine {
 
     /** 模型在 assets 内的目录。文件名取自 sherpa-onnx 模型发布包，不能改写。 */
     private const val MODEL_DIR = "asr"
-    private const val ENCODER = "$MODEL_DIR/encoder-epoch-20-avg-1-chunk-16-left-128.int8.onnx"
-    private const val DECODER = "$MODEL_DIR/decoder-epoch-20-avg-1-chunk-16-left-128.onnx"
-    private const val JOINER = "$MODEL_DIR/joiner-epoch-20-avg-1-chunk-16-left-128.int8.onnx"
+    private const val ENCODER = "$MODEL_DIR/encoder-epoch-99-avg-1.int8.onnx"
+    private const val DECODER = "$MODEL_DIR/decoder-epoch-99-avg-1.int8.onnx"
+    private const val JOINER = "$MODEL_DIR/joiner-epoch-99-avg-1.int8.onnx"
     private const val TOKENS = "$MODEL_DIR/tokens.txt"
+    private const val BPE_VOCAB = "$MODEL_DIR/bpe.vocab"
 
     /** 热词加权；sherpa-onnx 官方示例用 2.0，配置默认 1.5。 */
     private const val HOTWORDS_SCORE = 2.0f
 
-    /** 模型声明的建模单元：中文按字。热词必须同单元，英文词不会生效。 */
-    private const val MODELING_UNIT = "cjkchar"
+    /** 中英双语模型的建模单元：中文按字 + 英文按 BPE；热词编码必须与模型一致。 */
+    private const val MODELING_UNIT = "cjkchar+bpe"
 
     @Volatile
     private var recognizer: OnlineRecognizer? = null
@@ -106,6 +107,7 @@ internal object OfflineAsrEngine {
                 // 本包（chunk-16-left-128 结构）会被当成另一种编码器，原生层直接 exit(-1)。
                 modelType = "",
                 modelingUnit = MODELING_UNIT,
+                bpeVocab = BPE_VOCAB,
             ),
             // 热词只在 modified_beam_search 下生效；改成 greedy_search 会静默失效
             decodingMethod = "modified_beam_search",

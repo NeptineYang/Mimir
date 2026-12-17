@@ -338,7 +338,7 @@ internal val EnglishText: Map<String, String> = mapOf(
 
     // ---------- 设置 ----------
     "权限" to "Permissions",
-    "%1\$d / 4 已就绪" to "%1\$d / 4 ready",
+    "%1\$d / 5 已就绪" to "%1\$d / 5 ready",
     "%1\$d / %2\$d 通过" to "%1\$d / %2\$d passed",
     "可启动 %1\$d 个 · 有记录 %2\$d 个" to "%1\$d launchable · %2\$d with records",
     "拿 shell uid 执行系统级操作；重启手机后服务不会自动拉起，需要重新启动 Shizuku。" to
@@ -349,9 +349,9 @@ internal val EnglishText: Map<String, String> = mapOf(
     "通知" to "Notifications",
     "人工交接与完成报告的唯一通道；会以横幅弹出提醒。" to
         "The only channel for handoffs and completion reports; shown as a banner.",
-    "完成提醒" to "Completion banner",
-    "任务结束时把通知横幅弹到主屏（含锁屏）；需要系统里开启「任务结果」渠道的悬浮通知。" to
-        "Pops the banner on the main screen (including the lock screen) when a task ends; the “Task results” channel must allow floating notifications.",
+    "任务通知" to "Task notifications",
+    "任务交接、完成报告与特权服务提醒；会以横幅弹出。" to
+        "Handoffs, completion reports and privileged-service alerts; shown as a banner.",
     "特权服务" to "Privileged service",
     "没连 Wi-Fi" to "No Wi-Fi",
     "无线调试未打开" to "Wireless debugging off",
@@ -393,8 +393,6 @@ internal val EnglishText: Map<String, String> = mapOf(
     "配对成功，但没发现连接端口：请重新打开一次无线调试。" to
         "Paired, but no connect port was found: toggle wireless debugging once.",
     "已配对，但 shell 不可用：%1\$s" to "Paired, but the shell is unavailable: %1\$s",
-    "在系统「开发者选项 → 无线调试」里点「使用配对码配对设备」，再点下面的按钮，下拉通知栏把 6 位码回复进去。全过程不需要切回 Mimir。" to
-        "In Developer options → Wireless debugging tap “Pair device with pairing code”, then tap the button below and reply with the 6-digit code from the notification shade. You never need to switch back to Mimir.",
     "在系统「使用配对码配对设备」里读出 6 位数字，在下面回复即可。不用切回 Mimir。" to
         "Read the 6-digit code from the system pairing dialog and reply with it below. No need to switch back to Mimir.",
     "正在配对…" to "Pairing…",
@@ -409,9 +407,49 @@ internal val EnglishText: Map<String, String> = mapOf(
     "先完成配对" to "Pair first",
     "以后打开 Mimir 会自动连接，不需要再输配对码。" to
         "Mimir will reconnect automatically next time; no pairing code needed.",
-    "通知权限未开启，配对码没有地方输入；请先允许 Mimir 发送通知。" to
-        "Notifications are off, so there is nowhere to type the pairing code. Allow notifications for Mimir first.",
     "读取中" to "Loading",
+
+    // ---------- 配对引导页 ----------
+    "还没配对：点「配对无线调试」，按分步引导完成。配对码在通知栏里输入，全过程不需要切回 Mimir。" to
+        "Not paired yet: tap “Pair wireless debugging” and follow the steps. Type the pairing code in the notification shade; you never need to switch back to Mimir.",
+    "配对码在通知栏里输入，请先允许 Mimir 发送通知。" to
+        "The pairing code is typed in the notification shade, so allow Mimir to send notifications first.",
+    "无线调试需要手机连接 Wi-Fi 或以太网，连接后回到本页继续。" to
+        "Wireless debugging needs a Wi-Fi or Ethernet connection. Connect, then come back to this page.",
+    "去连接" to "Connect",
+    "配对步骤" to "Pairing steps",
+    "小米手机：把通知样式切到「安卓」" to "Xiaomi phones: switch the notification style to “Android”",
+    "若通知里看不到输入框，请在系统设置的「通知与控制中心 → 通知样式」里选「安卓」样式；MIUI 样式下内联输入框不会出现。" to
+        "If the input box is missing from the notification, choose the “Android” notification style in system settings (usually Notification & Control Center → Notification style); the inline input does not render with the MIUI style.",
+    "在系统里取配对码" to "Get the pairing code in system settings",
+    "进入「开发者选项 → 无线调试」，点「使用配对码配对设备」，屏幕上会显示 6 位配对码。" to
+        "Open Developer options → Wireless debugging and tap “Pair device with pairing code”. A 6-digit code appears on screen.",
+    "点「无线调试」左侧的文字才会进入详情页，只打开右侧的开关不够。" to
+        "Tap the “Wireless debugging” text on the left to open its page; turning on the switch alone is not enough.",
+    "没有看到「开发者选项」时，先在「关于手机」里连点「版本号」7 次。" to
+        "If Developer options is missing, go to About phone and tap Build number 7 times first.",
+    "打开开发者选项" to "Open Developer options",
+    "在通知栏输入配对码" to "Enter the code in the notification shade",
+    "保持系统对话框打开，下拉通知栏，在 Mimir 的通知里输入这 6 位数字并发送。" to
+        "Keep the system dialog open, pull down the notification shade, type the 6 digits into Mimir’s notification and send.",
+    "回到 Mimir" to "Return to Mimir",
+    "配对成功后特权服务会自动启动，不需要再做别的。" to
+        "The privileged service starts automatically once pairing succeeds; nothing else to do.",
+    "无线调试没有打开，打开后特权服务会自动启动。" to
+        "Wireless debugging is off. Turn it on and the privileged service starts automatically.",
+    "启动特权服务后即可下发任务。" to "Start the privileged service and you can run tasks.",
+
+    // ---------- 省电策略 ----------
+    "省电策略" to "Battery saver",
+    "无限制" to "No restrictions",
+    "受限制" to "Restricted",
+    "系统不会因省电限制 Mimir 的后台联网。" to
+        "Battery saving will not restrict Mimir’s background network access.",
+    "系统省电会限制后台联网，可能让特权服务启动失败或掉线；请把省电策略设为「无限制」。" to
+        "System battery saving can restrict background network access, which may stop the privileged service from starting or disconnect it. Set battery saver to “No restrictions”.",
+    "把 Mimir 的省电策略设为「无限制」" to "Set Mimir’s battery saver to “No restrictions”",
+    "部分系统（如小米）会限制后台应用联网，可能找不到配对服务，或让特权服务掉线。" to
+        "Some systems (such as Xiaomi) restrict background network access, which can hide the pairing service or disconnect the privileged service.",
     "尚未配置" to "Not configured",
     "模型后端" to "Model backend",
     "尚未配置模型后端" to "No model backend configured",
@@ -423,7 +461,7 @@ internal val EnglishText: Map<String, String> = mapOf(
     "未保存" to "Not saved",
     "连通正常" to "Connection OK",
     "语音识别" to "Speech recognition",
-    "sherpa-onnx · 端侧流式 · 中文" to "sherpa-onnx · on-device streaming · Chinese",
+    "sherpa-onnx · 端侧流式 · 中英" to "sherpa-onnx · on-device streaming · Chinese + English",
     "引擎" to "Engine",
     "sherpa-onnx 2.0.1 · 端侧流式" to "sherpa-onnx 2.0.1 · on-device streaming",
     "模型" to "Model",
@@ -571,6 +609,21 @@ internal val EnglishText: Map<String, String> = mapOf(
     "模型已加载，请再按一次" to "Model loaded; press again",
     "语音模型不可用" to "Voice model unavailable",
     "没有听清，请再说一次" to "Didn't catch that; please say it again",
+    "语音输入不可用" to "Voice input unavailable",
+    "发送任务失败" to "Failed to send the task",
+    "正在处理上一次语音，请稍候" to "Still processing the previous voice input; please wait",
+
+    // ---------- 悬浮球 ----------
+    "悬浮球" to "Floating ball",
+    "是否开启悬浮球" to "Enable floating ball",
+    "全局悬浮球" to "Global floating ball",
+    "总开关：关闭后悬浮球不再显示。开启后：按住说话，松开预览；预览时单击发送，按住重新识别，点击文字可改字；双击悬浮球打开 Mimir。" to
+        "Master switch: when off, the floating ball is hidden. When on: hold to talk, release to preview; in preview, tap to send, hold to re-recognize, or tap the text to edit; double-tap the floating ball to open Mimir.",
+    "开启后不论 Mimir 是否打开，悬浮球一直都在；关闭后仅在 Mimir 开启时显示，划掉或关闭 Mimir 进程后悬浮球消失。" to
+        "When on, the floating ball stays even if Mimir is closed. When off, it only appears while Mimir is open and disappears after Mimir's task or process is closed.",
+    "无障碍服务未开启，悬浮球不会显示" to "Accessibility service is off; the floating ball will not appear",
+    "未授予麦克风权限，按住悬浮球无法收音" to
+        "Microphone permission not granted; holding the floating ball cannot record",
 
     // ---------- 带参数的 ViewModel / 接管页文案 ----------
     "连通正常 · %1\$s · %2\$dms · 回复「%3\$s」" to "Connection OK · %1\$s · %2\$dms · reply “%3\$s”",
@@ -606,6 +659,7 @@ internal val EnglishText: Map<String, String> = mapOf(
     // ---------- 历史步骤动词 ----------
     "点击" to "Tap",
     "滑动" to "Swipe",
+    "调整滚轮" to "Adjust wheel",
     "回主屏" to "Home",
     "启动" to "Launch",
     "等待" to "Wait",
@@ -641,15 +695,14 @@ internal val EnglishText: Map<String, String> = mapOf(
     "需要你本人处理" to "Requires you in person",
     "任务已暂停" to "Task paused",
     "任务已完成" to "Task completed",
-    "任务已完成（重读复核）" to "Task completed (re-read verified)",
+    "任务已完成（判定通过）" to "Task completed (judged)",
     "任务已完成（人工核对）" to "Task completed (checked by you)",
     "任务完成（未复验）" to "Task completed (unverified)",
     "任务失败" to "Task failed",
     "任务已放弃" to "Task abandoned",
     "已执行 %1\$d 步" to "%1\$d steps executed",
-    "已通过完成契约验证" to "Completion contract verified",
-    "已通过同页重读复核（没有注册专用复验路线）" to
-        "Verified by same-page re-read (no dedicated verification route)",
+    "已完成判定：任务目标在最终页面上得到满足，证据经本地逐字复核" to
+        "Completion judged: the goal is satisfied on the final page and evidence was verified verbatim",
     "已由你核对确认" to "Confirmed by you",
     "未复验，可手动打开 App 核对" to "Not verified; open the app to check",
     "未形成可复验的完成结论" to "No verifiable completion result",
@@ -657,21 +710,10 @@ internal val EnglishText: Map<String, String> = mapOf(
     "主屏打开" to "Open on main screen",
     "我来处理" to "I'll handle it",
     "我已核对" to "I've checked",
-    "需要你处理" to "Needs your attention",
-    "任务结果" to "Task results",
     "特权服务" to "Privilege service",
-    "任务被闸门拦下时在这里提示；会以横幅弹出并短促震动。" to
-        "Shown here when a task is blocked by the guard; pops as a banner with a short vibration.",
-    "任务完成、失败或放弃时在这里给出结果；会以横幅弹出，不出声也不震动。" to
-        "Results appear here when a task completes, fails, or is abandoned; pops as a banner without sound or vibration.",
-    "配对无线调试时在这里输入 6 位配对码。" to
-        "Enter the 6-digit pairing code here when pairing wireless debugging.",
-    "特权服务提醒" to "Privilege service alert",
     "特权服务需要重新打开无线调试" to "Privileged service needs wireless debugging again",
     "系统在 Wi-Fi 断开或重启后会关闭无线调试；点此打开 Mimir，按提示打开后会自动启动。" to
         "The system turns wireless debugging off after Wi-Fi disconnects or a reboot. Tap to open Mimir; it will start automatically once you turn wireless debugging back on.",
-    "无线调试被系统关闭时提醒你重新打开。" to
-        "Reminds you to turn wireless debugging back on when the system disables it.",
 
     // ---------- 审计按天分组 ----------
     "昨天" to "Yesterday",

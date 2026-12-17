@@ -57,6 +57,16 @@ interface ActivityPort {
     suspend fun removeTasksOutside(packageName: String, handle: DisplayHandle): Boolean
 
     /**
+     * 功能：移除目标包在副屏上的任务（不动主屏那份）
+     * 参数：packageName 目标包名；handle 建屏句柄
+     * 返回：至少移除一个任务为 true
+     *
+     * 任务收尾销毁副屏前调用：部分 ROM 会把已销毁内容的任务留在最近任务里，
+     * 缩略图是白屏、点开回到 App 首页。
+     */
+    suspend fun removeTasksOnDisplay(packageName: String, handle: DisplayHandle): Boolean
+
+    /**
      * 功能：清理目标包在副屏内/外的全部任务
      * 参数：packageName 目标包名；handle 建屏句柄
      * 返回：至少清掉一个任务为 true

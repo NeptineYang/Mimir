@@ -6,6 +6,7 @@ import android.util.Log
 import com.neptine.mimir.adblink.AdbController
 import com.neptine.mimir.adblink.AdbMdns
 import com.neptine.mimir.device.shell.ShellProtocol
+import com.neptine.mimir.service.PrivilegeNotifier
 import com.neptine.mimir.shell.Bootstrap
 import com.neptine.mimir.shell.ShellArgs
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -54,6 +55,16 @@ class ShellLauncher @Inject constructor(
         val selfTestOut = selfTest.getOrNull().orEmpty()
         if (!selfTestOut.contains(SELFTEST_MARK)) {
             val reason = selfTest.exceptionOrNull()?.message ?: selfTestOut.take(200)
+            if (PairingFailure.isCertificateRejected(reason)) {
+                // 重启或重开无线调试后设备可能不再信任旧密钥，TLS 握手直接失败。
+                // 不清掉旧密钥的话，界面会一直停在「已配对」并反复撞同一个错误；
+                // 这里清掉密钥、发一条带输入框的配对通知，等用户重新配对。
+                Log.w(TAG, "配对已失效，清除旧密钥：$reason")
+                AdbPairingHub.clearKey(context)
+                runCatching { PrivilegeNotifier(context).prompt() }
+                    .onFailure { Log.w(TAG, "配对提示通知失败：${it.message}") }
+                return@withContext Result.failure(IllegalStateException(PairingFailure.MESSAGE))
+            }
             return@withContext Result.failure(IllegalStateException("壳进程自检失败：$reason"))
         }
         Log.i(TAG, "selftest ok: ${selfTestOut.trim()}")

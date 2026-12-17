@@ -32,7 +32,7 @@ GH_PROXIES = [
     "https://ghproxy.net/",
     "https://ghfast.top/",
 ]
-HF_MIRROR = "https://hf-mirror.com/csukuangfj/sherpa-onnx-streaming-zipformer-multi-zh-hans-int8-2023-12-13/resolve/main/"
+HF_MIRROR = "https://hf-mirror.com/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/main/"
 GH_AAR = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-2.0.1.aar"
 
 # (下载地址, 落地路径, 字节数, SHA-256)；地址可给多个候选，逐个尝试
@@ -44,28 +44,34 @@ TASKS = [
         "a8d09d1d32f3eb8520482c6d3d43fae674681c5b050385967c70a3c2c9bf0ee7",
     ),
     (
-        [HF_MIRROR + "encoder-epoch-20-avg-1-chunk-16-left-128.int8.onnx"],
-        MODEL_DIR / "encoder-epoch-20-avg-1-chunk-16-left-128.int8.onnx",
-        70_104_213,
-        "d6380c74c75aaf37a739061a9197440fc5ca3f73ee339e588268eff2e9d3bf84",
+        [HF_MIRROR + "encoder-epoch-99-avg-1.int8.onnx"],
+        MODEL_DIR / "encoder-epoch-99-avg-1.int8.onnx",
+        181_895_032,
+        "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b",
     ),
     (
-        [HF_MIRROR + "joiner-epoch-20-avg-1-chunk-16-left-128.int8.onnx"],
-        MODEL_DIR / "joiner-epoch-20-avg-1-chunk-16-left-128.int8.onnx",
-        1_033_417,
-        "7fa442b8b35b1ab217dbceadb57a7da5388ee445c6c722eab576a57071e0dcea",
+        [HF_MIRROR + "joiner-epoch-99-avg-1.int8.onnx"],
+        MODEL_DIR / "joiner-epoch-99-avg-1.int8.onnx",
+        3_228_404,
+        "1ed689c5ed19dbaa725d9d191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0",
     ),
     (
-        [HF_MIRROR + "decoder-epoch-20-avg-1-chunk-16-left-128.onnx"],
-        MODEL_DIR / "decoder-epoch-20-avg-1-chunk-16-left-128.onnx",
-        5_165_084,
-        "93f0df50c2834fe225bbabd664d59fc2488b15736fbc6acaabddec3188dea9b4",
+        [HF_MIRROR + "decoder-epoch-99-avg-1.int8.onnx"],
+        MODEL_DIR / "decoder-epoch-99-avg-1.int8.onnx",
+        13_091_040,
+        "1a70c593d71e53f023f5f55b0b4cfff5055abb786ee3992e5f63dc2e273cc4fa",
     ),
     (
         [HF_MIRROR + "tokens.txt"],
         MODEL_DIR / "tokens.txt",
-        18_626,
-        "6722bd1585f46f84456b29c3550a343a3cc375b971645773c02ed8e0b4e2405c",
+        56_317,
+        "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3",
+    ),
+    (
+        [HF_MIRROR + "bpe.vocab"],
+        MODEL_DIR / "bpe.vocab",
+        12_564,
+        "d0b642f3a2eacd5fadefdeff9e0e1358cab729647cbb7fe58cf738e1f7407029",
     ),
 ]
 
@@ -83,7 +89,7 @@ def fetch_chunk(url: str, part: pathlib.Path, start: int, end: int) -> None:
     if offset > end:
         return
     request = urllib.request.Request(url, headers={"Range": f"bytes={offset}-{end}"})
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with urllib.request.urlopen(request, timeout=25) as response:
         # 服务端若忽略 Range 返回 200，会从头给数据；这种情况下必须覆盖而不是追加
         append = response.status == 206 and already > 0
         mode = "ab" if append else "wb"
@@ -125,7 +131,7 @@ def download(urls: list[str], dest: pathlib.Path, size: int, expected_sha256: st
         index, start, end = item
         part = part_dir / f"{index:04d}"
         expected = end - start + 1
-        for attempt in range(max(4, len(urls) * 2)):
+        for attempt in range(max(8, len(urls) * 4)):
             url = urls[attempt % len(urls)]
             try:
                 fetch_chunk(url, part, start, end)

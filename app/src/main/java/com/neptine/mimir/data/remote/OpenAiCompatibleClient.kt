@@ -53,8 +53,35 @@ class OpenAiCompatibleClient @Inject constructor(
      * 真机上蜂窝网与 Wi-Fi 切换、DNS 抖动会让 UnknownHostException 连续出现十几秒，
      * 只重试一次仍然会把正在推进的任务判死（淘宝实测在 13 步时因 DNS 瞬断失败）。
      * 只重试 IOException，不重试 4xx/5xx——那是配置或模型侧问题，重发只会重复计费。
+     *
+     * 空正文重试：推理模型偶发只回思考、`content` 为空（实测 `out=87` 而正文为空），
+     * 解析层会把它当成"输出不可读"。这类响应没有副作用，
+     * 用同一组参数重发一次即可救回；仍为空则原样返回，由调用方按"连续不可解析"处理。
      */
     override suspend fun chat(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        messages: List<ChatMessage>,
+        options: ChatOptions,
+    ): ChatResponse {
+        var emptyRetries = 0
+        while (true) {
+            val response = callWithTransportRetry(baseUrl, apiKey, model, messages, options)
+            val content = response.choices.firstOrNull()?.message?.content
+            if (!content.isNullOrBlank() || emptyRetries >= EMPTY_CONTENT_RETRIES) return response
+            emptyRetries++
+            Log.w(TAG, "空正文重试 model=$model 第 $emptyRetries 次")
+        }
+    }
+
+    /**
+     * 功能：按传输层错误类型重试一次请求
+     * 参数：同 [chat]
+     * 返回：解析后的响应体
+     * 抛出：IOException 用尽重试后仍失败；IllegalStateException 后端返回非 2xx
+     */
+    private suspend fun callWithTransportRetry(
         baseUrl: String,
         apiKey: String,
         model: String,
@@ -344,6 +371,9 @@ class OpenAiCompatibleClient @Inject constructor(
 
         /** 重试前的间隔（毫秒）。 */
         const val RETRY_GAP_MS = 1200L
+
+        /** 空正文最多重发几次：一次足够救回偶发空响应，再多只是把失败拖长。 */
+        const val EMPTY_CONTENT_RETRIES = 1
     }
 }
 

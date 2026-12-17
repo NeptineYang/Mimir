@@ -93,6 +93,17 @@ class ShizukuActivityPort(private val shell: ShellSession) : ActivityPort {
         }
 
     /**
+     * 功能：移除目标包在副屏上的任务（不动主屏那份）
+     * 参数：packageName 目标包名；handle 建屏句柄
+     * 返回：至少移除一个任务为 true
+     */
+    override suspend fun removeTasksOnDisplay(packageName: String, handle: DisplayHandle): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching { shell.require().removeTasksOnDisplay(packageName, handle.displayId) }
+                .getOrDefault(false)
+        }
+
+    /**
      * 功能：判断目标包是否在副屏上存在任务
      * 参数：packageName 目标包名；handle 建屏句柄
      * 返回：任务存在为 true；shell 不可用时为 false

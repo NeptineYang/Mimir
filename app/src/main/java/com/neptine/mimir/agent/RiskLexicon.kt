@@ -58,6 +58,9 @@ internal object RiskLexicon {
     /** 消息发送按钮的文案；命中这些且任务明确要求发消息时才跳过二次授权。 */
     val SEND_MESSAGE_TARGETS = listOf("发送", "回复", "send", "reply")
 
+    /** 网页表单的通用提交按钮：只认整段短标签，「提交订单」这类长文案仍走授权。 */
+    val SUBMIT_QUERY_TARGETS = setOf("提交", "submit")
+
     /** 只剩付款动作的按钮文案；点餐/下单类任务走到这里就交接给本人，不再代点。 */
     val PAYMENT_ONLY_KEYWORDS = listOf(
         "立即支付", "确认支付", "去支付", "收银台", "支付密码", "免密支付", "指纹支付", "面容支付",
@@ -65,18 +68,24 @@ internal object RiskLexicon {
         "fingerprint payment", "face payment",
     )
 
-    /** 用户原话里“让我发消息”的意图词（英文按单词边界匹配）。 */
+    /** 用户原话里“让我发消息 / 提问”的意图词（英文按单词边界匹配）。 */
     val SEND_INTENT_KEYWORDS = listOf(
-        "发送", "发消息", "发给", "发一条", "发个消息", "回消息", "回复", "告诉",
-        // 提问类任务（DeepSeek/其它问答 App）点「发送」也是在执行用户明确要求
-        "问", "提问", "询问", "咨询", "ask", "question", "prompt", "query",
-        "send", "message", "reply", "tell",
+        "发送", "发消息", "发信息", "发微信", "发给", "发到", "发一条", "发一句", "发一段",
+        "发个", "发条", "发一下", "回消息", "回复", "告诉",
+        // 提问类任务（DeepSeek/其它问答 App）点「发送」也是在执行用户明确要求；
+        // 搜索/翻译这类不在这里，交给输入框正文溯源判定（见 isTaskContent），
+        // 避免"搜索任务里误点发送"也被放行。
+        "问", "提问", "询问", "咨询",
+        "ask", "question", "query", "prompt", "send", "message", "reply", "tell",
     )
 
     /** 出现这些词的任务属于资金场景，「发送」不能跳过授权。 */
     val PAYMENT_INTENT_KEYWORDS = listOf(
         "转账", "付款", "支付", "红包", "金额", "收款",
-        "pay", "payment", "transfer", "red packet", "amount", "bank transfer", "wire transfer",
+        // 「transfer」单独出现会把「File Transfer Helper」误判成资金任务（微信实测），
+        // 只保留明确的资金短语；taskType 里的 TRANSFER 仍由 isPaymentIntent 兜住。
+        "pay", "payment", "transfer money", "send money", "red packet", "amount",
+        "bank transfer", "wire transfer",
     )
 
     /** 通用确认文案；必须结合页面语义才能定级。 */
@@ -169,6 +178,16 @@ internal object RiskLexicon {
     fun isSendTarget(target: String): Boolean = matchLevel(target, SEND_MESSAGE_TARGETS) != null
 
     /**
+     * 功能：判断目标是否是网页表单的通用提交按钮
+     * 参数：target 目标文本
+     * 返回：整段文本为「提交」或 submit 时为 true
+     *
+     * HTML `input[type=submit]` 常被无障碍读成「提交」，在搜索页里它就是查询按钮；
+     * 只按整段匹配，避免把「提交订单」「提交申请」误当成普通查询。
+     */
+    fun isFormSubmitTarget(target: String): Boolean = normalize(target) in SUBMIT_QUERY_TARGETS
+
+    /**
      * 功能：判断目标是否是通用确认按钮
      * 参数：target 目标文本
      * 返回：是确定/确认/继续等按钮为 true
@@ -191,10 +210,52 @@ internal object RiskLexicon {
      * taskType 命中 SEND_MESSAGE/CHAT/REPLY，或用户原话里出现发送/回复意图，都算明确要求。
      */
     fun isExplicitMessageSend(inputText: String, taskType: String): Boolean {
-        if (PAYMENT_INTENT_KEYWORDS.any { containsKeyword(inputText, it) }) return false
+        if (isPaymentIntent(inputText, taskType)) return false
         val type = taskType.uppercase()
-        val typeHit = listOf("SEND_MESSAGE", "CHAT", "REPLY", "ASK", "QUESTION").any { type.contains(it) }
+        val typeHit = listOf("SEND", "CHAT", "REPLY", "ASK", "QUESTION").any { type.contains(it) }
         return typeHit || SEND_INTENT_KEYWORDS.any { containsKeyword(inputText, it) }
+    }
+
+    /**
+     * 功能：判断发送按钮提交的正文是否来自用户任务
+     * 参数：inputText 用户原话；taskType 任务类型；parameters 任务参数；
+     *       drafts 当前页面上可输入框里的正文
+     * 返回：任一条正文出现在用户原话或参数值里为 true
+     *
+     * 用于「发送」免确认：模型刚把用户要求的内容写进输入框，点发送只是提交这份内容，
+     * 不该再问一次。它兜住措辞不在意图词表里的任务（例如「搜索 ONNX 是什么」）：
+     * 只要输入框里的正文来自任务，就按任务范围放行。资金类任务不适用。
+     */
+    fun isTaskContent(
+        inputText: String,
+        taskType: String,
+        parameters: Map<String, String>,
+        drafts: List<String>,
+    ): Boolean {
+        if (isPaymentIntent(inputText, taskType)) return false
+        val sources = (listOf(inputText) + parameters.values)
+            .map(::compact)
+            .filter { it.isNotEmpty() }
+        if (sources.isEmpty()) return false
+        return drafts.any { draft ->
+            val needle = compact(draft)
+            needle.isNotEmpty() && sources.any { it.contains(needle) }
+        }
+    }
+
+    /**
+     * 功能：判断任务是否属于资金场景
+     * 参数：inputText 用户原话；taskType 任务类型
+     * 返回：命中资金意图词或资金类任务类型为 true
+     *
+     * 「发送」豁免只对消息/查询类任务生效：转账、红包、支付这类任务里的「发送」
+     * 是资金动作，仍走授权或硬阻断。
+     */
+    private fun isPaymentIntent(inputText: String, taskType: String): Boolean {
+        if (PAYMENT_INTENT_KEYWORDS.any { containsKeyword(inputText, it) }) return true
+        val type = taskType.uppercase()
+        return listOf("PAY", "PAYMENT", "TRANSFER", "MONEY", "RED_PACKET", "WITHDRAW")
+            .any { type.contains(it) }
     }
 
     /**
@@ -246,6 +307,16 @@ internal object RiskLexicon {
      */
     private fun Char?.isAsciiWordChar(): Boolean =
         this != null && (this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9')
+
+    /**
+     * 功能：把文本压缩成只含字母数字的小写形式
+     * 参数：text 原始文本
+     * 返回：用于"输入正文是否来自任务"的比对文本
+     *
+     * 去掉空白与标点再比：模型抄写用户原文时常把全角/半角标点或空格改动一下。
+     */
+    private fun compact(text: String): String =
+        text.filter { it.isLetterOrDigit() }.lowercase()
 
     /**
      * 功能：归一化短按钮文本（去首尾空白、转小写）

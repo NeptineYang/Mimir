@@ -1,774 +1,350 @@
 package com.neptine.mimir.ui.viewmodel
 
-import com.neptine.mimir.ui.i18n.tStatic
 import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.withTransaction
-import com.neptine.mimir.agent.MemoryReverifier
-import com.neptine.mimir.agent.ReverifyVerdict
-import com.neptine.mimir.core.contract.Anchor
-import com.neptine.mimir.core.contract.AnchorLevel
-import com.neptine.mimir.core.contract.MemorySource
-import com.neptine.mimir.core.contract.MemoryStatus
-import com.neptine.mimir.core.contract.Preference
-import com.neptine.mimir.core.contract.PreferenceCategory
-import com.neptine.mimir.core.contract.Procedure
-import com.neptine.mimir.core.contract.ProcedurePage
-import com.neptine.mimir.data.db.MimirDatabase
-import com.neptine.mimir.data.db.dao.MemoryDao
-import com.neptine.mimir.data.db.entity.PreferenceEntity
-import com.neptine.mimir.data.db.entity.ProcedureActionEntity
-import com.neptine.mimir.data.db.entity.ProcedureEntity
-import com.neptine.mimir.data.db.entity.ProcedurePageEntity
-import com.neptine.mimir.data.memory.ProcedureCodec
-import com.neptine.mimir.data.memory.ProcedureTree
-import com.neptine.mimir.service.AgentForegroundService
-import com.neptine.mimir.ui.appLabelOf
+import com.neptine.mimir.data.db.dao.MemorySkillDao
+import com.neptine.mimir.data.db.entity.MemorySkillEntity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import javax.inject.Inject
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** 配方列表项与详情的展示模型。 */
-data class ProcedureRow(
+/**
+ * 记忆页数据行。
+ *
+ * 一行对应一份「App × 功能域」经验；正文是自然语言，用户可直接改。
+ */
+data class SkillRow(
+    /** 记忆标识。 */
     val id: String,
-    val title: String,
-    /** 目标应用的桌面显示名；应用已卸载时回落包名。 */
-    val appLabel: String,
-    val taskType: String,
-    val status: String,
-    val source: String,
-    val confidence: Double,
-    val successCount: Int,
-    val failCount: Int,
-    val lastVerifiedAt: Long,
-    val anchorsText: String,
-    val postconditionText: String,
-    val signatureText: String,
-    /** 四层树：App → 任务 → 页面 → 动作；列表只展示页面数与动作数，编辑器用整棵树。 */
-    val pages: List<ProcedurePage>,
-) {
-    /** 页面数量（第三层节点数）。 */
-    val pageCount: Int get() = pages.size
-
-    /** 动作数量（第四层节点数）。 */
-    val actionCount: Int get() = pages.sumOf { it.actions.size }
-}
-
-/** 偏好列表项的展示模型。 */
-data class PreferenceRow(
-    val id: String,
-    val category: PreferenceCategory,
-    val subject: String?,
-    val title: String,
-    /** 作用域的展示文本：全局，或作用域应用的桌面显示名。 */
-    val scopeLabel: String,
-    val content: String,
-    val value: String,
-    val confidence: Double,
-    val source: String,
-    val status: String,
-)
-
-/** 编辑中的偏好草稿。 */
-data class PreferenceDraft(
-    val id: String?,
-    val category: PreferenceCategory,
-    val subject: String,
-    val title: String,
-    val content: String,
-    val value: String,
-    val scope: String,
-)
-
-/** 编辑中的配方草稿；列表与表单共用同一份，避免两处状态不同步。 */
-data class ProcedureDraft(
-    val id: String?,
-    val title: String,
+    /** 归属包名；全局偏好为 `*`。 */
     val packageName: String,
-    val taskType: String,
-    val anchors: String,
-    val postcondition: String,
-    val signature: String,
-    /** 树直接作为草稿的一部分：页面与动作的增删改都作用在它上面，保存时整树替换。 */
-    val pages: List<ProcedurePage> = emptyList(),
+    /** 列表分组显示用的应用名。 */
+    val appLabel: String,
+    /** 功能域，如「外卖」「搜索」。 */
+    val capability: String,
+    /** 人读标题。 */
+    val title: String,
+    /** 自然语言正文。 */
+    val body: String,
+    /** 检索触发词。 */
+    val triggers: String,
+    /** ACTIVE / DISABLED。 */
+    val status: String,
+    /** 置信度。 */
+    val confidence: Double,
+    /** 因使用后点错被判定的次数。 */
+    val misfiredCount: Int,
+    /** 最近一次验证时间（毫秒）。 */
+    val lastVerifiedAt: Long,
 )
 
-/** 记忆页状态。 */
-data class MemoryUiState(
-    val procedures: List<ProcedureRow>,
-    val preferences: List<PreferenceRow>,
-    val draft: ProcedureDraft?,
-    val message: String?,
-    val error: String?,
-    /** 正在立即重验的配方；为空表示没有核对在跑。 */
-    val verifyingId: String? = null,
-    /** 正在编辑的偏好；为空表示没有打开偏好表单。 */
-    val preferenceDraft: PreferenceDraft? = null,
+/** 按应用分组的一组记忆。 */
+data class SkillGroup(
+    /** 包名；全局偏好为 `*`。 */
+    val packageName: String,
+    /** 分组标题。 */
+    val appLabel: String,
+    /** 该组内的记忆行。 */
+    val rows: List<SkillRow>,
 )
 
 /**
- * 记忆页状态持有者（设计文档 §2.5.7 白盒编辑）。
+ * 记忆页的可编辑草稿。
  *
- * 列出来、改状态、删、导入导出，以及"立即重验"的入口：重验本身交给前台服务，
- * 用一块私有虚拟屏读出当前页面后核对锚点与签名——记忆页自己不起屏，也不假装验过。
+ * id 为空表示新建；packageName 与 capability 共同决定唯一键，已存在时保存会报错。
+ */
+data class SkillDraft(
+    /** 记忆标识；null 表示新建。 */
+    val id: String? = null,
+    /** 归属包名；新建全局偏好时填 `*`。 */
+    val packageName: String = "",
+    /** 功能域。 */
+    val capability: String = "",
+    /** 标题。 */
+    val title: String = "",
+    /** 正文。 */
+    val body: String = "",
+    /** 触发词。 */
+    val triggers: String = "",
+    /** 是否启用。 */
+    val enabled: Boolean = true,
+)
+
+/**
+ * 记忆页状态。
+ */
+data class MemoryUiState(
+    /** 首帧是否仍在加载。 */
+    val loading: Boolean = true,
+    /** 按应用分组的记忆。 */
+    val groups: List<SkillGroup> = emptyList(),
+    /** 生效条数。 */
+    val activeCount: Int = 0,
+    /** 已停用条数。 */
+    val disabledCount: Int = 0,
+    /** 正在编辑的草稿；null 表示没有打开编辑器。 */
+    val draft: SkillDraft? = null,
+    /** 一次性提示（保存成功、唯一键冲突等）。 */
+    val message: String? = null,
+)
+
+/**
+ * 记忆页 ViewModel（设计文档 §2.5.9）。
+ *
+ * 只读写 `mem_skill`：列表按应用分组，行内可改正文与启停，保存即覆盖同一
+ * (包名, 功能域) 的那一份——与 Distiller 的写入语义保持一致。
  */
 @HiltViewModel
 class MemoryViewModel @Inject constructor(
-    private val memoryDao: MemoryDao,
-    private val database: MimirDatabase,
-    private val reverifier: MemoryReverifier,
+    private val skillDao: MemorySkillDao,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
-    private val draftFlow = MutableStateFlow<ProcedureDraft?>(null)
-    private val preferenceDraftFlow = MutableStateFlow<PreferenceDraft?>(null)
+    private val draftFlow = MutableStateFlow<SkillDraft?>(null)
     private val messageFlow = MutableStateFlow<String?>(null)
-    private val errorFlow = MutableStateFlow<String?>(null)
-    private val verifyingFlow = MutableStateFlow<String?>(null)
 
-    init {
-        // 重验在服务里跑，结果通过单例状态流回到页面；拿到终局就更新提示并清掉状态，
-        // 避免重新进入记忆页时把上一次的结论再弹一遍。
-        viewModelScope.launch {
-            reverifier.status.collect { status ->
-                val id = status.procedureId
-                verifyingFlow.value = id.takeIf { status.running }
-                val verdict = status.verdict
-                if (id != null && !status.running && verdict != null) {
-                    val detail = status.detail.orEmpty()
-                    when (verdict) {
-                        ReverifyVerdict.PASSED -> {
-                            errorFlow.value = null
-                            messageFlow.value = "重验通过：%1\$s".tStatic(detail)
-                        }
-                        ReverifyVerdict.FAILED -> {
-                            errorFlow.value = "重验未通过，配方已转 STALE：%1\$s".tStatic(detail)
-                        }
-                        ReverifyVerdict.UNAVAILABLE -> {
-                            errorFlow.value = "无法核对：%1\$s".tStatic(detail)
-                        }
-                    }
-                    reverifier.acknowledge()
-                }
-            }
-        }
-    }
+    /** 应用名缓存：包名 → 展示名，避免每次重组都查 PackageManager。 */
+    private val labelCache = mutableMapOf<String, String>()
 
-    /**
-     * 配方与其树的组合流。
-     *
-     * 三个 Flow 合成一次：编辑页需要整片森林，逐条查节点会变成 N+1；
-     * 合成放在这里而不是 UI 层，列表与草稿就能共享同一份树。
-     */
-    private val treeFlow = combine(
-        memoryDao.observeProcedures(),
-        memoryDao.observeAllPages(),
-        memoryDao.observeAllActions(),
-    ) { procedures, pages, actions ->
-        val pagesByProcedure = pages.groupBy { it.procedureId }
-        val actionsByProcedure = actions.groupBy { it.procedureId }
-        procedures.map { entity ->
-            ProcedureWithTree(
-                entity = entity,
-                pages = ProcedureTree.assemble(
-                    pages = pagesByProcedure[entity.id].orEmpty(),
-                    actions = actionsByProcedure[entity.id].orEmpty(),
-                    anchorOf = ProcedureCodec::decodeAnchorOrNull,
-                    slotsOf = ProcedureCodec::decodeSlots,
-                ),
-            )
-        }
-    }
-
-    /** 不含进行中状态的基础页面状态。 */
-    private val baseState = combine(
-        treeFlow,
-        memoryDao.observePreferences(),
+    val state: StateFlow<MemoryUiState> = combine(
+        skillDao.observeAll(),
         draftFlow,
         messageFlow,
-        errorFlow,
-    ) { rows, preferences, draft, message, error ->
+    ) { entities, draft, message ->
+        val rows = entities.map(::toRow)
         MemoryUiState(
-            procedures = rows.map { it.toRow { pkg -> appLabelOf(context, pkg) } },
-            preferences = preferences.map { it.toRow { pkg -> appLabelOf(context, pkg) } },
+            loading = false,
+            groups = groupOf(rows),
+            activeCount = rows.count { it.status == STATUS_ACTIVE },
+            disabledCount = rows.count { it.status == STATUS_DISABLED },
             draft = draft,
             message = message,
-            error = error,
         )
-    }
-
-    /** 页面状态。 */
-    val state: StateFlow<MemoryUiState> = combine(
-        baseState,
-        verifyingFlow,
-        preferenceDraftFlow,
-    ) { base, verifyingId, preferenceDraft ->
-        base.copy(verifyingId = verifyingId, preferenceDraft = preferenceDraft)
-    }
-        .flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = MemoryUiState(emptyList(), emptyList(), null, null, null),
-        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = MemoryUiState(),
+    )
 
     /**
-     * 功能：打开新建表单
+     * 功能：打开新建草稿
      * 参数：无
      * 返回：无
      */
     fun startCreate() {
-        errorFlow.value = null
-        draftFlow.value = ProcedureDraft(
-            id = null,
-            title = "",
-            packageName = "",
-            taskType = "",
-            anchors = "",
-            postcondition = "",
-            signature = "",
-            // 新建时先给一个空页面：树至少要有第三层，否则用户不知道该从哪里加动作。
-            pages = listOf(newPage()),
+        draftFlow.value = SkillDraft()
+        messageFlow.value = null
+    }
+
+    /**
+     * 功能：打开编辑草稿
+     * 参数：row 被编辑的记忆行
+     * 返回：无
+     */
+    fun startEdit(row: SkillRow) {
+        draftFlow.value = SkillDraft(
+            id = row.id,
+            packageName = row.packageName,
+            capability = row.capability,
+            title = row.title,
+            body = row.body,
+            triggers = row.triggers,
+            enabled = row.status == STATUS_ACTIVE,
         )
+        messageFlow.value = null
     }
 
     /**
-     * 功能：打开编辑表单
-     * 参数：id 配方标识
+     * 功能：更新当前草稿
+     * 参数：draft 最新草稿
      * 返回：无
      */
-    fun startEdit(id: String) {
-        viewModelScope.launch {
-            val entity = memoryDao.findProcedure(id) ?: return@launch
-            errorFlow.value = null
-            draftFlow.value = ProcedureCodec.fromEntity(entity, loadTree(id)).toDraft()
-        }
-    }
-
-    /**
-     * 功能：更新草稿
-     * 参数：draft 新草稿
-     * 返回：无
-     */
-    fun updateDraft(draft: ProcedureDraft) {
+    fun updateDraft(draft: SkillDraft) {
         draftFlow.value = draft
     }
 
     /**
-     * 功能：关闭表单
+     * 功能：关闭编辑器
      * 参数：无
      * 返回：无
      */
     fun cancelDraft() {
         draftFlow.value = null
-        errorFlow.value = null
     }
 
     /**
-     * 功能：保存草稿
+     * 功能：保存当前草稿
      * 参数：无
      * 返回：无
      *
-     * 树按草稿原样写：页面与动作的增删改都已作用在 `draft.pages` 上，
-     * 保存时整树替换（同一事务里先删后插），不做增量比对。
+     * 新建时先按 (包名, 功能域) 查重：唯一键已存在就提示"同一功能域只能有一份"，
+     * 不覆盖别人的内容；编辑时只改正文、标题、触发词与状态。
      */
     fun saveDraft() {
         val draft = draftFlow.value ?: return
-        if (draft.title.isBlank() || draft.packageName.isBlank()) {
-            errorFlow.value = "标题与应用不能为空".tStatic()
+        val packageName = draft.packageName.trim()
+        val capability = draft.capability.trim()
+        if (packageName.isEmpty() || capability.isEmpty() || draft.title.isBlank() ||
+            draft.body.isBlank()
+        ) {
+            messageFlow.value = "包名、功能域、标题与正文都不能为空"
             return
         }
         viewModelScope.launch {
-            val existing = draft.id?.let { memoryDao.findProcedure(it) }
-            val source = existing?.let { runCatching { MemorySource.valueOf(it.source) }.getOrNull() }
-                ?: MemorySource.USER_WRITTEN
-            // 先归一化再算键：stable_key 与实体里的 taskType 必须用同一个值，
-            // 否则手写配方会写成"包名||标题"而实体是 GENERAL，跨路径去重直接失效。
-            val packageName = draft.packageName.trim()
-            val taskType = draft.taskType.trim().ifEmpty { DEFAULT_TASK_TYPE }
-            val procedure = Procedure(
-                id = draft.id ?: UUID.randomUUID().toString(),
-                packageName = packageName,
-                taskType = taskType,
-                stableKey = stableKeyOf(packageName, taskType, draft.title.trim()),
-                category = existing?.category.orEmpty(),
-                title = draft.title.trim(),
-                precondition = draft.anchors.toAnchors(),
-                pages = draft.pages,
-                postcondition = draft.postcondition.lines().map(String::trim).filter(String::isNotEmpty),
-                pageSignature = draft.signature.lines().map(String::trim).filter(String::isNotEmpty),
-                // 结构签名不在界面展示，编辑其它字段时必须原样带回，否则会被保存动作抹掉。
-                structureSignature = existing?.structureSignatureJson
-                    ?.let(ProcedureCodec::decodeStringsForTree).orEmpty(),
-                source = source,
-                status = existing?.let { runCatching { MemoryStatus.valueOf(it.status) }.getOrNull() }
-                    ?: MemoryStatus.ACTIVE,
-                successCount = existing?.successCount ?: 0,
-                failCount = existing?.failCount ?: 0,
-                confidence = if (source == MemorySource.USER_WRITTEN) 1.0 else existing?.confidence ?: 0.5,
-                appVersionCode = versionCodeOf(packageName),
-                validUntil = existing?.validUntil,
-                lastVerifiedAt = existing?.lastVerifiedAt ?: 0L,
-                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                lastTaskId = existing?.lastTaskId,
-            )
-            runCatching { persist(procedure) }
-                .onSuccess {
-                    draftFlow.value = null
-                    messageFlow.value = "已保存「%1\$s」".tStatic(procedure.title)
+            val now = System.currentTimeMillis()
+            val existing = runCatching { skillDao.getByKey(packageName, capability) }.getOrNull()
+            if (draft.id == null) {
+                if (existing != null) {
+                    messageFlow.value = "「$packageName · $capability」已有一份，请直接编辑"
+                    return@launch
                 }
-                .onFailure { errorFlow.value = it.message ?: "保存失败".tStatic() }
-        }
-    }
-
-    /**
-     * 功能：切换配方启用状态
-     * 参数：id 配方标识
-     * 返回：无
-     *
-     * 在 ACTIVE 与 DISABLED 之间切换，不动 STALE：STALE 是"用之前核对没过"的结论，
-     * 只能靠重新验证恢复，不能靠点一下按钮洗白。
-     */
-    fun toggleStatus(id: String) {
-        viewModelScope.launch {
-            val entity = memoryDao.findProcedure(id) ?: return@launch
-            if (entity.status == MemoryStatus.STALE.name) {
-                errorFlow.value = "该配方已失效，请先立即重验；通过后会自动恢复启用".tStatic()
-                return@launch
-            }
-            val next = if (entity.status == MemoryStatus.ACTIVE.name) {
-                MemoryStatus.DISABLED.name
-            } else {
-                MemoryStatus.ACTIVE.name
-            }
-            memoryDao.upsertProcedure(entity.copy(status = next))
-            messageFlow.value = if (next == MemoryStatus.ACTIVE.name) "已启用".tStatic() else "已停用".tStatic()
-        }
-    }
-
-    /**
-     * 功能：删除一条配方
-     * 参数：id 配方标识
-     * 返回：无
-     *
-     * 主表与两张节点表在同一事务里删；漏掉节点会留下无法再被引用的孤儿页面/动作。
-     */
-    fun deleteProcedure(id: String) {
-        viewModelScope.launch {
-            database.withTransaction {
-                memoryDao.deleteProcedure(id)
-                memoryDao.deleteActionsOf(id)
-                memoryDao.deletePagesOf(id)
-            }
-            messageFlow.value = "已删除".tStatic()
-        }
-    }
-
-    /**
-     * 功能：打开新建偏好表单
-     * 参数：无
-     * 返回：无
-     */
-    fun startCreatePreference() {
-        errorFlow.value = null
-        preferenceDraftFlow.value = PreferenceDraft(
-            id = null,
-            category = PreferenceCategory.GENERAL,
-            subject = "",
-            title = "",
-            content = "",
-            value = "",
-            scope = "",
-        )
-    }
-
-    /**
-     * 功能：打开编辑偏好表单
-     * 参数：id 偏好标识
-     * 返回：无
-     */
-    fun startEditPreference(id: String) {
-        viewModelScope.launch {
-            val entity = memoryDao.findPreference(id) ?: return@launch
-            errorFlow.value = null
-            preferenceDraftFlow.value = ProcedureCodec.fromEntity(entity).toDraft()
-        }
-    }
-
-    /**
-     * 功能：更新偏好草稿
-     * 参数：draft 新草稿
-     * 返回：无
-     */
-    fun updatePreferenceDraft(draft: PreferenceDraft) {
-        preferenceDraftFlow.value = draft
-    }
-
-    /**
-     * 功能：关闭偏好表单
-     * 参数：无
-     * 返回：无
-     */
-    fun cancelPreferenceDraft() {
-        preferenceDraftFlow.value = null
-        errorFlow.value = null
-    }
-
-    /**
-     * 功能：保存偏好
-     * 参数：无
-     * 返回：无
-     *
-     * 手写与"任务后确认"共用这一条保存路径：新建时来源记 USER_WRITTEN（置信度 1.0），
-     * 从任务上下文预填的草稿可以把来源改成 USER_TAUGHT（0.9），由调用方在草稿里带过来。
-     */
-    fun savePreferenceDraft() {
-        val draft = preferenceDraftFlow.value ?: return
-        if (draft.title.isBlank() || draft.content.isBlank()) {
-            errorFlow.value = "标题与内容不能为空".tStatic()
-            return
-        }
-        viewModelScope.launch {
-            val existing = draft.id?.let { memoryDao.findPreference(it) }
-            val preference = Preference(
-                id = draft.id ?: UUID.randomUUID().toString(),
-                scope = draft.scope.trim().ifEmpty { null },
-                category = draft.category,
-                subject = draft.subject.trim().ifEmpty { null },
-                title = draft.title.trim(),
-                content = draft.content.trim(),
-                // 结构化值为空时退回正文：后续按值去重/匹配至少要有一份可用数据
-                value = draft.value.trim().ifEmpty { draft.content.trim() },
-                confidence = existing?.confidence ?: DEFAULT_PREFERENCE_CONFIDENCE,
-                source = existing?.let { runCatching { MemorySource.valueOf(it.source) }.getOrNull() }
-                    ?: MemorySource.USER_WRITTEN,
-                status = existing?.let { runCatching { MemoryStatus.valueOf(it.status) }.getOrNull() }
-                    ?: MemoryStatus.ACTIVE,
-                hitCount = existing?.hitCount ?: 0,
-                lastUsedAt = existing?.lastUsedAt ?: 0L,
-                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-            )
-            runCatching { memoryDao.upsertPreference(ProcedureCodec.toEntity(preference)) }
-                .onSuccess {
-                    preferenceDraftFlow.value = null
-                    messageFlow.value = "已保存偏好「%1\$s」".tStatic(preference.title)
-                }
-                .onFailure { errorFlow.value = it.message ?: "保存失败".tStatic() }
-        }
-    }
-
-    /**
-     * 功能：切换偏好启停
-     * 参数：id 偏好标识
-     * 返回：无
-     */
-    fun togglePreference(id: String) {
-        viewModelScope.launch {
-            val entity = memoryDao.findPreference(id) ?: return@launch
-            val next = if (entity.status == MemoryStatus.ACTIVE.name) {
-                MemoryStatus.DISABLED.name
-            } else {
-                MemoryStatus.ACTIVE.name
-            }
-            memoryDao.updatePreferenceStatus(id, next)
-        }
-    }
-
-    /**
-     * 功能：删除一条策略
-     * 参数：id 策略标识
-     * 返回：无
-     */
-    fun deletePreference(id: String) {
-        viewModelScope.launch {
-            memoryDao.deletePreference(id)
-            messageFlow.value = "已删除".tStatic()
-        }
-    }
-
-    /**
-     * 功能：把全部配方导出到用户选定的文件
-     * 参数：uri 目标文件
-     * 返回：无
-     */
-    fun exportTo(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                val procedures = loadAllProcedures()
-                val preferences = memoryDao.observePreferences().first()
-                    .map(ProcedureCodec::fromEntity)
-                val text = ProcedureCodec.encodeBundle(procedures, preferences)
-                context.contentResolver.openOutputStream(uri)?.use { output ->
-                    output.write(text.toByteArray())
-                } ?: error("无法写入所选文件".tStatic())
-                procedures.size + preferences.size
-            }.onSuccess { count -> messageFlow.value = "已导出 %1\$d 条记忆（配方与偏好）".tStatic(count) }
-                .onFailure { errorFlow.value = it.message ?: "导出失败".tStatic() }
-        }
-    }
-
-    /**
-     * 功能：从用户选定的文件导入配方
-     * 参数：uri 源文件
-     * 返回：无
-     */
-    fun importFrom(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                val text = context.contentResolver.openInputStream(uri)
-                    ?.bufferedReader()
-                    ?.use { it.readText() }
-                    ?: error("无法读取所选文件".tStatic())
-                val bundle = ProcedureCodec.decodeBundle(text)
-                    ?: error("不是 Mimir 导出的记忆文件".tStatic())
-                // 逐条整树写入：导入文件里带的是 pages，旧文件只有 steps，
-                // ProcedureCodec 已在解码时按 pagePath 补好树。
-                bundle.procedures.forEach { persist(it) }
-                bundle.preferences.forEach {
-                    memoryDao.upsertPreference(ProcedureCodec.toEntity(it))
-                }
-                bundle.procedures.size + bundle.preferences.size
-            }.onSuccess { count -> messageFlow.value = "已导入 %1\$d 条记忆（配方与偏好）".tStatic(count) }
-                .onFailure { errorFlow.value = it.message ?: "导入失败".tStatic() }
-        }
-    }
-
-    /**
-     * 功能：立即重验一条配方
-     * 参数：id 配方标识
-     * 返回：无
-     *
-     * 走前台服务而不是当前 ViewModel：核对要建私有副屏、拉起目标 App，
-     * 用户在等结果期间可能切走页面，协程必须活在服务里才不会被回收。
-     */
-    fun reverify(id: String) {
-        errorFlow.value = null
-        messageFlow.value = null
-        verifyingFlow.value = id
-        AgentForegroundService.reverifyMemory(context, id)
-    }
-
-    /**
-     * 功能：清掉提示条
-     * 参数：无
-     * 返回：无
-     */
-    fun dismissNotice() {
-        messageFlow.value = null
-        errorFlow.value = null
-    }
-
-    /**
-     * 功能：把配方与树整体写库
-     * 参数：procedure 配方
-     * 返回：无
-     *
-     * 事务内先删后插：保存是"整树替换"，几十个节点的规模做增量比对不值得，
-     * 反而容易在删除/移动后留下错位的 sort_order。
-     */
-    private suspend fun persist(procedure: Procedure) {
-        database.withTransaction {
-            memoryDao.upsertProcedure(ProcedureCodec.toEntity(procedure))
-            memoryDao.deleteActionsOf(procedure.id)
-            memoryDao.deletePagesOf(procedure.id)
-            memoryDao.upsertPages(
-                procedure.pages.mapIndexed { index, page ->
-                    ProcedurePageEntity(
-                        id = page.id,
-                        procedureId = procedure.id,
-                        title = page.title,
-                        pagePath = page.pagePath,
-                        signatureJson = ProcedureCodec.encodeStringsForTree(page.signature),
-                        sortOrder = index,
-                        createdAt = procedure.createdAt,
+                runCatching {
+                    skillDao.insert(
+                        MemorySkillEntity(
+                            id = UUID.randomUUID().toString(),
+                            packageName = packageName,
+                            capability = capability,
+                            title = draft.title.trim(),
+                            body = draft.body.trim(),
+                            triggers = draft.triggers.trim(),
+                            status = if (draft.enabled) STATUS_ACTIVE else STATUS_DISABLED,
+                            confidence = 1.0,
+                            lastVerifiedAt = now,
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
                     )
-                },
-            )
-            memoryDao.upsertActions(
-                procedure.pages.flatMap { page ->
-                    page.actions.mapIndexed { index, action ->
-                        ProcedureActionEntity(
-                            id = action.id,
-                            procedureId = procedure.id,
-                            pageId = page.id,
-                            actionKind = action.actionKind.name,
-                            title = action.title,
-                            anchorJson = ProcedureCodec.encodeAnchor(action.anchor),
-                            slotsJson = ProcedureCodec.encodeSlots(action.parameterSlots),
-                            sortOrder = index,
-                        )
-                    }
-                },
-            )
+                }.onFailure {
+                    messageFlow.value = "保存失败：${it.message ?: it.javaClass.simpleName}"
+                    return@launch
+                }
+            } else {
+                val current = existing ?: return@launch
+                runCatching {
+                    skillDao.update(
+                        current.copy(
+                            title = draft.title.trim(),
+                            body = draft.body.trim(),
+                            triggers = draft.triggers.trim(),
+                            status = if (draft.enabled) STATUS_ACTIVE else STATUS_DISABLED,
+                            updatedAt = now,
+                        ),
+                    )
+                }.onFailure {
+                    messageFlow.value = "保存失败：${it.message ?: it.javaClass.simpleName}"
+                    return@launch
+                }
+            }
+            draftFlow.value = null
+            messageFlow.value = "已保存"
         }
     }
 
     /**
-     * 功能：读取一条配方的树
-     * 参数：procedureId 配方标识
-     * 返回：页面与动作组成的树
+     * 功能：切换某条记忆的启停
+     * 参数：row 目标记忆行
+     * 返回：无
      */
-    private suspend fun loadTree(procedureId: String): List<ProcedurePage> =
-        ProcedureTree.assemble(
-            pages = memoryDao.findPages(procedureId),
-            actions = memoryDao.findActions(procedureId),
-            anchorOf = ProcedureCodec::decodeAnchorOrNull,
-            slotsOf = ProcedureCodec::decodeSlots,
-        )
-
-    /**
-     * 功能：读取全部配方及其树
-     * 参数：无
-     * 返回：配方列表；导出与导入校验用
-     */
-    private suspend fun loadAllProcedures(): List<Procedure> =
-        memoryDao.observeProcedures().first().map { entity ->
-            ProcedureCodec.fromEntity(entity, loadTree(entity.id))
+    fun toggle(row: SkillRow) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            if (row.status == STATUS_ACTIVE) {
+                runCatching { skillDao.setStatus(row.id, STATUS_DISABLED, now) }
+            } else {
+                // 手动开启同时清零误用计数：不清零的话再错一次会立刻触发停用阈值。
+                runCatching { skillDao.resetMisfired(row.packageName, row.capability, now) }
+            }
         }
+    }
 
     /**
-     * 功能：新建一个空页面节点
-     * 参数：无
-     * 返回：带随机标识的页面
+     * 功能：删除某条记忆
+     * 参数：row 目标记忆行
+     * 返回：无
      */
-    private fun newPage(): ProcedurePage = ProcedurePage(
-        id = UUID.randomUUID().toString(),
-        title = "新页面",
-        pagePath = null,
+    fun delete(row: SkillRow) {
+        viewModelScope.launch {
+            runCatching { skillDao.deleteById(row.id) }
+                .onSuccess { messageFlow.value = "已删除「${row.title}」" }
+        }
+    }
+
+    /**
+     * 功能：关闭一次性提示
+     * 参数：无
+     * 返回：无
+     */
+    fun dismissMessage() {
+        messageFlow.value = null
+    }
+
+    /**
+     * 功能：把实体转成列表行
+     * 参数：entity 记忆实体
+     * 返回：带应用名的列表行
+     */
+    private fun toRow(entity: MemorySkillEntity): SkillRow = SkillRow(
+        id = entity.id,
+        packageName = entity.packageName,
+        appLabel = labelOf(entity.packageName),
+        capability = entity.capability,
+        title = entity.title,
+        body = entity.body,
+        triggers = entity.triggers,
+        status = entity.status,
+        confidence = entity.confidence,
+        misfiredCount = entity.misfiredCount,
+        lastVerifiedAt = entity.lastVerifiedAt,
     )
 
     /**
-     * 功能：算稳定键
-     * 参数：packageName 包名；taskType 已归一化的任务类型；title 标题
-     * 返回：包名 + 任务类型 + 标题的规范化摘要
-     *
-     * 手写配方的稳定键只取这三段：页面路径与前后置条件在编辑期拿不到，
-     * 硬拼空串会让同一份配方在不同页面各生成一条。
+     * 功能：把列表行按应用分组
+     * 参数：rows 全部记忆行
+     * 返回：全局偏好在最前、其余按应用名排序的分组
      */
-    private fun stableKeyOf(packageName: String, taskType: String, title: String): String =
-        listOf(packageName, taskType, title).joinToString("|")
+    private fun groupOf(rows: List<SkillRow>): List<SkillGroup> = rows
+        .groupBy { it.packageName }
+        .map { (packageName, groupRows) ->
+            SkillGroup(
+                packageName = packageName,
+                appLabel = labelOf(packageName),
+                rows = groupRows.sortedByDescending { it.confidence },
+            )
+        }
+        .sortedWith(compareBy({ it.packageName != GLOBAL_PACKAGE }, { it.appLabel }))
 
     /**
-     * 功能：读目标 App 的当前版本号
+     * 功能：取包名的展示名
      * 参数：packageName 包名
-     * 返回：longVersionCode；读不到时为 0
+     * 返回：全局偏好返回固定文案；其余返回应用名，查不到时返回包名
      */
-    private fun versionCodeOf(packageName: String): Int = runCatching {
-        context.packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt()
-    }.getOrDefault(0)
+    private fun labelOf(packageName: String): String {
+        if (packageName == GLOBAL_PACKAGE) return "全局偏好"
+        labelCache[packageName]?.let { return it }
+        val label = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(packageName)
+        labelCache[packageName] = label
+        return label
+    }
 
     private companion object {
-        /** 没填任务类型时的兜底值，与 Planner 的默认值保持一致。 */
-        const val DEFAULT_TASK_TYPE = "GENERAL"
+        /** 全局偏好的保留包名。 */
+        const val GLOBAL_PACKAGE = "*"
 
-        /** 手写偏好的初始置信度；任务后确认的草稿由调用方改来源与置信度。 */
-        const val DEFAULT_PREFERENCE_CONFIDENCE = 1.0
+        /** 记忆状态：生效。 */
+        const val STATUS_ACTIVE = "ACTIVE"
+
+        /** 记忆状态：已停用。 */
+        const val STATUS_DISABLED = "DISABLED"
     }
 }
-
-/**
- * 配方行与其树的组合。
- *
- * @property entity 配方主表行
- * @property pages 该配方的页面/动作树
- */
-private data class ProcedureWithTree(
-    val entity: ProcedureEntity,
-    val pages: List<ProcedurePage>,
-)
-
-/**
- * 功能：把配方行与其树转成展示模型
- * 参数：labelOf 包名到软件名的解析函数
- * 返回：ProcedureRow
- */
-private fun ProcedureWithTree.toRow(labelOf: (String) -> String): ProcedureRow {
-    val procedure = ProcedureCodec.fromEntity(entity, pages)
-    return ProcedureRow(
-        id = entity.id,
-        title = entity.title,
-        appLabel = labelOf(entity.packageName),
-        taskType = entity.taskType,
-        status = entity.status,
-        source = entity.source,
-        confidence = entity.confidence,
-        successCount = entity.successCount,
-        failCount = entity.failCount,
-        lastVerifiedAt = entity.lastVerifiedAt,
-        anchorsText = procedure.precondition.joinToString("\n") { it.text ?: it.resourceId.orEmpty() },
-        postconditionText = procedure.postcondition.joinToString("\n"),
-        signatureText = procedure.pageSignature.joinToString("\n"),
-        pages = pages,
-    )
-}
-
-/**
- * 功能：把策略行转成展示模型
- * 参数：labelOf 包名到软件名的解析函数
- * 返回：PreferenceRow
- */
-private fun PreferenceEntity.toRow(labelOf: (String) -> String): PreferenceRow = PreferenceRow(
-    id = id,
-    category = runCatching { PreferenceCategory.valueOf(category) }
-        .getOrDefault(PreferenceCategory.GENERAL),
-    subject = subject,
-    title = title,
-    scopeLabel = scope?.takeIf { it.isNotBlank() }?.let(labelOf) ?: "全局",
-    content = content,
-    value = value,
-    confidence = confidence,
-    source = source,
-    status = status,
-)
-
-/**
- * 功能：把偏好转成编辑草稿
- * 参数：无（扩展函数）
- * 返回：草稿
- */
-private fun Preference.toDraft(): PreferenceDraft = PreferenceDraft(
-    id = id,
-    category = category,
-    subject = subject.orEmpty(),
-    title = title,
-    content = content,
-    value = value,
-    scope = scope.orEmpty(),
-)
-
-/**
- * 功能：把配方转成编辑草稿
- * 参数：无（扩展函数）
- * 返回：草稿
- */
-private fun Procedure.toDraft(): ProcedureDraft = ProcedureDraft(
-    id = id,
-    title = title,
-    packageName = packageName,
-    taskType = taskType,
-    anchors = precondition.joinToString("\n") { it.text ?: it.resourceId.orEmpty() },
-    postcondition = postcondition.joinToString("\n"),
-    signature = pageSignature.joinToString("\n"),
-    pages = pages,
-)
-
-/**
- * 功能：把多行文本转成 A2 锚点列表
- * 参数：无（扩展函数，作用于多行文本）
- * 返回：锚点列表
- */
-private fun String.toAnchors(): List<Anchor> =
-    lines().map(String::trim).filter(String::isNotEmpty)
-        .map { Anchor(level = AnchorLevel.A2, text = it) }

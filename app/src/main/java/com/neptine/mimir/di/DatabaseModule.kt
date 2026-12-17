@@ -6,7 +6,7 @@ import com.neptine.mimir.data.db.MimirDatabase
 import com.neptine.mimir.data.db.dao.ActionIntentDao
 import com.neptine.mimir.data.db.dao.AuditDao
 import com.neptine.mimir.data.db.dao.ConfigDao
-import com.neptine.mimir.data.db.dao.MemoryDao
+import com.neptine.mimir.data.db.dao.MemorySkillDao
 import com.neptine.mimir.data.db.dao.RiskGrantDao
 import com.neptine.mimir.data.db.dao.ScheduledTaskDao
 import com.neptine.mimir.data.db.dao.TaskDao
@@ -44,6 +44,8 @@ object DatabaseModule {
                 MimirDatabase.MIGRATION_10_11,
                 MimirDatabase.MIGRATION_11_12,
                 MimirDatabase.MIGRATION_12_13,
+                MimirDatabase.MIGRATION_13_14,
+                MimirDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -80,12 +82,12 @@ object DatabaseModule {
     fun provideAuditDao(database: MimirDatabase): AuditDao = database.auditDao()
 
     /**
-     * 功能：提供记忆表访问口
+     * 功能：提供记忆 v2（App × 功能域提示合集）访问口
      * 参数：database 数据库实例
-     * 返回：MemoryDao 实例
+     * 返回：MemorySkillDao 实例
      */
     @Provides
-    fun provideMemoryDao(database: MimirDatabase): MemoryDao = database.memoryDao()
+    fun provideMemorySkillDao(database: MimirDatabase): MemorySkillDao = database.memorySkillDao()
 
     /**
      * 功能：提供定时任务表访问口

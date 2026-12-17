@@ -77,7 +77,6 @@ object TaskSpecCodec {
             putJsonArray("allowedHandoffPoints") {
                 spec.completionContract.allowedHandoffPoints.forEach { add(it) }
             }
-            put("requireSingleResult", spec.completionContract.requireSingleResult)
         }
         putJsonObject("budget") {
             put("maxSteps", spec.budget.maxSteps)
@@ -132,7 +131,6 @@ object TaskSpecCodec {
         successBoundary = node.string("successBoundary"),
         requiredFields = node.stringList("requiredFields"),
         allowedHandoffPoints = node.stringList("allowedHandoffPoints"),
-        requireSingleResult = node["requireSingleResult"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: true,
     )
 
     /**

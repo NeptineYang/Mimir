@@ -3,10 +3,12 @@ package com.neptine.mimir
 import android.app.Application
 import android.util.Log
 import com.neptine.mimir.agent.TaskRecovery
+import com.neptine.mimir.agent.VibrationMute
 import com.neptine.mimir.core.ProcessWindow
 import com.neptine.mimir.data.db.dao.ScheduledTaskDao
 import com.neptine.mimir.device.DeviceTransport
 import com.neptine.mimir.observation.AuditStorageJanitor
+import com.neptine.mimir.service.ensureNoticeChannel
 import com.neptine.mimir.service.schedule.ScheduledTaskScheduler
 import com.neptine.mimir.service.schedule.toContract
 import dagger.hilt.android.HiltAndroidApp
@@ -40,6 +42,9 @@ class MimirApplication : Application() {
     @Inject
     lateinit var auditJanitor: AuditStorageJanitor
 
+    @Inject
+    lateinit var vibrationMute: VibrationMute
+
     /** 冷启动清理用的作用域；Application 与进程同寿命。 */
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -55,8 +60,13 @@ class MimirApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ProcessWindow.markStart()
+        // 启动就把通知渠道收敛到「任务通知」+「后台运行」，旧渠道立即从系统设置里消失，
+        // 不用等下一次任务通知。
+        runCatching { ensureNoticeChannel(this) }
         recovery.launch()
         startupScope.launch { runCatching { transport.ime.restoreIfLeftOver() } }
+        // 上一次任务若在静音振动期间异常退出，这里按落盘记录恢复目标 App
+        startupScope.launch { runCatching { vibrationMute.restore() } }
         startupScope.launch { reapLeftoverDisplays() }
         startupScope.launch { rescheduleScheduledTasks() }
         startupScope.launch { pruneAuditScreenshots() }

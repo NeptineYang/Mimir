@@ -7,7 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.neptine.mimir.data.db.dao.ActionIntentDao
 import com.neptine.mimir.data.db.dao.AuditDao
 import com.neptine.mimir.data.db.dao.ConfigDao
-import com.neptine.mimir.data.db.dao.MemoryDao
+import com.neptine.mimir.data.db.dao.MemorySkillDao
 import com.neptine.mimir.data.db.dao.RiskGrantDao
 import com.neptine.mimir.data.db.dao.ScheduledTaskDao
 import com.neptine.mimir.data.db.dao.TaskDao
@@ -15,15 +15,10 @@ import com.neptine.mimir.data.db.entity.ActionIntentEntity
 import com.neptine.mimir.data.db.entity.AuditEntity
 import com.neptine.mimir.data.db.entity.CapabilityEntity
 import com.neptine.mimir.data.db.entity.ModelConfigEntity
-import com.neptine.mimir.data.db.entity.PreferenceEntity
-import com.neptine.mimir.data.db.entity.ProcedureActionEntity
-import com.neptine.mimir.data.db.entity.ProcedureEntity
-import com.neptine.mimir.data.db.entity.ProcedurePageEntity
+import com.neptine.mimir.data.db.entity.MemorySkillEntity
 import com.neptine.mimir.data.db.entity.RiskGrantEntity
 import com.neptine.mimir.data.db.entity.ScheduledTaskEntity
 import com.neptine.mimir.data.db.entity.TaskEntity
-import com.neptine.mimir.data.memory.ProcedureCodec
-import com.neptine.mimir.data.memory.ProcedureTree
 
 /**
  * 本地库（设计文档 §2.1 / §5.2）。
@@ -46,6 +41,9 @@ import com.neptine.mimir.data.memory.ProcedureTree
  * v11：审计表新增(risk_level, decision, ts)索引，服务审计事件流筛选与分页。
  * v12：任务表新增稳定性原因码，成功/失败/放弃/转人工统一落码；旧行为空。
  * v13：配方表新增语言无关结构签名，用于跨语言页面匹配；旧行为空。
+ * v14：新增 mem_skill（记忆 v2：App × 功能域提示合集，§2.5.9）；偏好合并为一份 PREFERENCE；
+ *     旧配方三表的数据清空（表结构保留，待 v15 与旧代码一并删除）。
+ * v15：删除配方三表与 mem_preference，记忆只保留 mem_skill。
  */
 @Database(
     entities = [
@@ -53,15 +51,12 @@ import com.neptine.mimir.data.memory.ProcedureTree
         ActionIntentEntity::class,
         RiskGrantEntity::class,
         AuditEntity::class,
-        ProcedureEntity::class,
-        ProcedurePageEntity::class,
-        ProcedureActionEntity::class,
-        PreferenceEntity::class,
+        MemorySkillEntity::class,
         ModelConfigEntity::class,
         CapabilityEntity::class,
         ScheduledTaskEntity::class,
     ],
-    version = 13,
+    version = 15,
     exportSchema = false,
 )
 abstract class MimirDatabase : RoomDatabase() {
@@ -95,11 +90,11 @@ abstract class MimirDatabase : RoomDatabase() {
     abstract fun auditDao(): AuditDao
 
     /**
-     * 功能：取得记忆表（配方 + 策略）访问口
+     * 功能：取得记忆 v2（App × 功能域提示合集）访问口
      * 参数：无
-     * 返回：MemoryDao 实例
+     * 返回：MemorySkillDao 实例
      */
-    abstract fun memoryDao(): MemoryDao
+    abstract fun memorySkillDao(): MemorySkillDao
 
     /**
      * 功能：取得配置与设备能力表访问口
@@ -246,50 +241,8 @@ abstract class MimirDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS `index_mem_procedure_action_page_id` " +
                         "ON `mem_procedure_action` (`page_id`)",
                 )
-                backfillProcedureTree(db)
-            }
-        }
-
-        /**
-         * 功能：把旧配方的 steps_json 回填成页面/动作节点
-         * 参数：db 迁移中的数据库连接
-         * 返回：无
-         *
-         * 旧数据没有观察哈希，只能按"连续相同 pagePath"切页；解析失败的配方保持无节点，
-         * 编辑页会如实显示"没有步骤"，而不是编造一棵树。
-         */
-        private fun backfillProcedureTree(db: SupportSQLiteDatabase) {
-            val rows = mutableListOf<Triple<String, String, Long>>()
-            db.query("SELECT id, steps_json, created_at FROM mem_procedure").use { cursor ->
-                while (cursor.moveToNext()) {
-                    rows += Triple(cursor.getString(0), cursor.getString(1).orEmpty(), cursor.getLong(2))
-                }
-            }
-            rows.forEach { (procedureId, stepsJson, createdAt) ->
-                val pages = ProcedureTree.groupSteps(ProcedureCodec.decodeStepsForMigration(stepsJson))
-                pages.forEachIndexed { pageIndex, page ->
-                    db.execSQL(
-                        "INSERT INTO mem_procedure_page " +
-                            "(id, procedure_id, title, page_path, signature_json, sort_order, created_at) " +
-                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        arrayOf<Any?>(
-                            page.id, procedureId, page.title, page.pagePath, "[]", pageIndex, createdAt,
-                        ),
-                    )
-                    page.actions.forEachIndexed { actionIndex, action ->
-                        db.execSQL(
-                            "INSERT INTO mem_procedure_action " +
-                                "(id, procedure_id, page_id, action_kind, title, anchor_json, slots_json, sort_order) " +
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                            arrayOf<Any?>(
-                                action.id, procedureId, page.id, action.actionKind.name, action.title,
-                                ProcedureCodec.encodeAnchor(action.anchor),
-                                ProcedureCodec.encodeSlots(action.parameterSlots),
-                                actionIndex,
-                            ),
-                        )
-                    }
-                }
+                // 不再回填四层树：v15 会直接删除这三张表，回填只是白做功；
+                // 而且旧编解码（ProcedureCodec）已随记忆 v2 一起移除。
             }
         }
 
@@ -427,6 +380,84 @@ abstract class MimirDatabase : RoomDatabase() {
                     "ALTER TABLE mem_procedure ADD COLUMN structure_signature_json " +
                         "TEXT NOT NULL DEFAULT ''",
                 )
+            }
+        }
+
+        /**
+         * 13 → 14 迁移：记忆 v2 建表、偏好合并、旧配方数据清空（设计文档 §2.5.9）。
+         *
+         * 建表 SQL 必须与 [MemorySkillEntity] 的 defaultValue 逐字一致，否则 Room 的 schema 校验会失败；
+         * 索引名沿用 Room 的生成规则（index_<表>_<列...>）。
+         * 偏好合并为一条 (package_name='*', capability='PREFERENCE')，多条用换行拼接；
+         * 没有 ACTIVE 偏好时不插入，避免产生空正文的伪记忆。
+         * 旧配方三表只清数据、不 DROP：旧实体与 DAO 仍在，DROP 会让 Room 校验与旧代码同时失效；
+         * 表结构与代码的删除留到 v15。
+         */
+        val MIGRATION_13_14: Migration = object : Migration(13, 14) {
+            /**
+             * 功能：执行迁移
+             * 参数：db 目标版本的数据库连接
+             * 返回：无
+             */
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `mem_skill` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`package_name` TEXT NOT NULL, " +
+                        "`capability` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`body` TEXT NOT NULL, " +
+                        "`triggers` TEXT NOT NULL DEFAULT '', " +
+                        "`status` TEXT NOT NULL DEFAULT 'ACTIVE', " +
+                        "`injected_count` INTEGER NOT NULL DEFAULT 0, " +
+                        "`misfired_count` INTEGER NOT NULL DEFAULT 0, " +
+                        "`confidence` REAL NOT NULL DEFAULT 1.0, " +
+                        "`app_version_code` INTEGER NOT NULL DEFAULT 0, " +
+                        "`last_verified_at` INTEGER NOT NULL DEFAULT 0, " +
+                        "`created_at` INTEGER NOT NULL, " +
+                        "`updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_mem_skill_package_name_capability` " +
+                        "ON `mem_skill` (`package_name`, `capability`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_mem_skill_status` ON `mem_skill` (`status`)",
+                )
+                val now = System.currentTimeMillis()
+                db.execSQL(
+                    "INSERT INTO mem_skill (id, package_name, capability, title, body, triggers, status, " +
+                        "injected_count, misfired_count, confidence, app_version_code, last_verified_at, " +
+                        "created_at, updated_at) " +
+                        "SELECT 'preference-global', '*', 'PREFERENCE', '全局偏好', " +
+                        "COALESCE(group_concat(title || '：' || content, char(10)), ''), " +
+                        "'', 'ACTIVE', 0, 0, 1.0, 0, 0, $now, $now " +
+                        "FROM mem_preference WHERE status = 'ACTIVE' HAVING COUNT(*) > 0",
+                )
+                db.execSQL("DELETE FROM mem_procedure_action")
+                db.execSQL("DELETE FROM mem_procedure_page")
+                db.execSQL("DELETE FROM mem_procedure")
+            }
+        }
+
+        /**
+         * 14 → 15 迁移：删除旧配方体系（设计文档 §2.5.9）。
+         *
+         * v14 只清数据不删表，是为了让旧代码与新表共存一版；P3 已把旧实体与 DAO 全部移除，
+         * 这里连同表一起删掉。记忆只剩 mem_skill 一张表。
+         */
+        val MIGRATION_14_15: Migration = object : Migration(14, 15) {
+            /**
+             * 功能：执行迁移
+             * 参数：db 目标版本的数据库连接
+             * 返回：无
+             */
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS mem_procedure_action")
+                db.execSQL("DROP TABLE IF EXISTS mem_procedure_page")
+                db.execSQL("DROP TABLE IF EXISTS mem_procedure")
+                db.execSQL("DROP TABLE IF EXISTS mem_preference")
             }
         }
     }

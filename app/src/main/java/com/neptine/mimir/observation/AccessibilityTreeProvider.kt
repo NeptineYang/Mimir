@@ -200,10 +200,18 @@ class AccessibilityTreeProvider : TreeProvider {
             }
 
             val className = node.className?.toString().orEmpty()
-            val text = node.text?.toString().orEmpty()
-            val description = node.contentDescription?.toString().orEmpty()
             val clickable = node.isClickable
             val editable = node.isEditable
+            val scrollable = node.isScrollable
+            var text = node.text?.toString().orEmpty()
+            var description = node.contentDescription?.toString().orEmpty()
+            // 滚轮/列表的值常挂在 contentDescription 上，而系统节点会停在"打开选择器时"的旧值：
+            // 日历时间滚轮实测滚动后仍报「23时」，模型据此反复滑错方向。只对可滚动节点
+            // 刷新一次，让 provider 按当前值重建节点；全树刷新在复杂页面上是秒级开销。
+            if (scrollable && runCatching { node.refresh() }.getOrDefault(false)) {
+                text = node.text?.toString().orEmpty()
+                description = node.contentDescription?.toString().orEmpty()
+            }
 
             if (sample.size < SAMPLE_LIMIT) {
                 sample += "$className|vis=$visible|clk=$clickable|" +
@@ -245,6 +253,7 @@ class AccessibilityTreeProvider : TreeProvider {
                     resourceId = node.viewIdResourceName,
                     ancestorPath = ancestorPath.ifEmpty { null },
                     password = node.isPassword,
+                    scrollable = scrollable,
                 ),
             )
             return label

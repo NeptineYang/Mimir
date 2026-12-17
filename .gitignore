@@ -29,6 +29,8 @@ release/
 *.raw
 __pycache__/
 *.pyc
+.qoder/
+.trae/
 
 # 签名、密钥与本地环境
 *.jks

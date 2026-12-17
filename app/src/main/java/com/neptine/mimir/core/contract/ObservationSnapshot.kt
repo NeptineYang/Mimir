@@ -80,6 +80,7 @@ data class ObservationSnapshot(
  * @property bounds 原生像素范围
  * @property clickable 是否可点击
  * @property editable 是否可编辑
+ * @property scrollable 是否可滚动；滚轮/列表容器靠它提示模型用滑动而不是点击
  * @property password 是否为密码输入框；凭据填充必须命中它（§2.5.8）
  * @property resourceId 树模式的 viewIdResourceName（锚点 A1）；OCR 模式为空
  * @property ancestorPath 祖先路径，用于同文本消歧
@@ -95,6 +96,7 @@ data class UiElement(
     val resourceId: String? = null,
     val ancestorPath: String? = null,
     val password: Boolean = false,
+    val scrollable: Boolean = false,
 )
 
 /**

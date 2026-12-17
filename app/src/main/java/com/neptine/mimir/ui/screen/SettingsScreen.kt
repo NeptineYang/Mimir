@@ -45,6 +45,7 @@ import com.neptine.mimir.ui.component.KeyValueRow
 import com.neptine.mimir.ui.component.MimirHairline
 import com.neptine.mimir.ui.component.MimirPageHeader
 import com.neptine.mimir.ui.component.MimirSheet
+import com.neptine.mimir.ui.component.MimirSwitch
 import com.neptine.mimir.ui.component.Mascot
 import com.neptine.mimir.ui.component.MascotExpression
 import com.neptine.mimir.ui.component.MonoLabel
@@ -86,14 +87,20 @@ private const val STORAGE_CAP_BYTES = 300L * 1024 * 1024
  *
  * 分节全部展开成长页：设置是"扫一遍确认状态"的地方，折叠会把状态藏起来。
  * 语言切换常驻页眉右侧。
+ *
+ * 参数：onOpenPairingGuide 进入配对引导页——特权服务的修复入口统一指向那里
  */
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(onOpenPairingGuide: () -> Unit) {
     val viewModel: SettingsViewModel = hiltViewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = LocalMimirColors.current
 
     val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { viewModel.refreshPermissions() }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { viewModel.refreshPermissions() }
 
@@ -132,7 +139,7 @@ fun SettingsScreen() {
         if (state.guideVisible) {
             OnboardingCard(
                 state = state,
-                onFixPrivilege = viewModel::fixPrivilege,
+                onFixPrivilege = onOpenPairingGuide,
                 onOpenAccessibility = viewModel::openAccessibilitySettings,
                 onOpenNotifications = onOpenNotifications,
                 onEditModel = viewModel::startModelEdit,
@@ -142,15 +149,15 @@ fun SettingsScreen() {
 
         PermissionSection(
             state = state,
-            onFixPrivilege = viewModel::fixPrivilege,
+            onFixPrivilege = onOpenPairingGuide,
             onOpenAccessibility = viewModel::openAccessibilitySettings,
             onOpenNotifications = onOpenNotifications,
-            onOpenResultBanner = viewModel::openResultBannerSettings,
+            onOpenBattery = viewModel::openBatterySettings,
         )
 
         PrivilegeSection(
             state = state,
-            onStartPairing = viewModel::startPairing,
+            onOpenPairingGuide = onOpenPairingGuide,
             onStartService = viewModel::startPrivilegeService,
             onClearKey = viewModel::clearAdbKey,
         )
@@ -164,6 +171,19 @@ fun SettingsScreen() {
         )
 
         AsrSection(state = state, onTest = viewModel::testAsr)
+
+        FloatingBubbleSection(
+            state = state,
+            onToggleEnabled = { enabled ->
+                viewModel.setFloatingBubbleEnabled(enabled)
+                if (enabled && state.microphone != PermissionStatus.GRANTED) {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+            onToggleGlobal = viewModel::setFloatingBubbleGlobal,
+            onOpenAccessibility = viewModel::openAccessibilitySettings,
+            onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+        )
 
         StorageSection(
             usage = state.storage,
@@ -254,12 +274,12 @@ private fun selectLanguage(context: Context, language: UiLanguage) {
 }
 
 /**
- * 功能：设置分节的灰底卡片修饰符
+ * 功能：设置页与配对引导页共用的灰底卡片修饰符
  * 参数：无
  * 返回：圆角 16 + canvasSofter 底 + 16 内边距的修饰符
  */
 @Composable
-private fun settingsCard(): Modifier = Modifier
+internal fun settingsCard(): Modifier = Modifier
     .fillMaxWidth()
     .clip(RoundedCornerShape(MimirRadius.md))
     .background(LocalMimirColors.current.canvasSofter)
@@ -432,7 +452,7 @@ private fun GuideStepRow(
 
 /**
  * 功能：渲染权限状态四行
- * 参数：state 设置页状态；三个权限动作回调；完成提醒开关动作回调
+ * 参数：state 设置页状态；特权/无障碍/通知/省电策略四个处理动作回调
  * 返回：无
  */
 @Composable
@@ -441,11 +461,15 @@ private fun PermissionSection(
     onFixPrivilege: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenResultBanner: () -> Unit,
+    onOpenBattery: () -> Unit,
 ) {
     val colors = LocalMimirColors.current
-    val ready = listOf(state.privilege, state.accessibility, state.notifications, state.resultBanner)
-        .count { it == PermissionStatus.GRANTED }
+    val ready = listOf(
+        state.privilege,
+        state.accessibility,
+        state.notifications,
+        state.battery,
+    ).count { it == PermissionStatus.GRANTED }
     SectionBlock(
         title = "权限状态".t(),
         emphasized = true,
@@ -480,11 +504,16 @@ private fun PermissionSection(
             onAction = onOpenNotifications,
         )
         PermissionRow(
-            name = "完成提醒".t(),
-            status = state.resultBanner,
-            detail = "任务结束时把通知横幅弹到主屏（含锁屏）；需要系统里开启「任务结果」渠道的悬浮通知。".t(),
-            actionLabel = if (state.resultBanner == PermissionStatus.GRANTED) "管理".t() else "去开启".t(),
-            onAction = onOpenResultBanner,
+            name = "省电策略".t(),
+            status = state.battery,
+            statusLabel = if (state.battery == PermissionStatus.GRANTED) "无限制".t() else "受限制".t(),
+            detail = if (state.battery == PermissionStatus.GRANTED) {
+                "系统不会因省电限制 Mimir 的后台联网。".t()
+            } else {
+                "系统省电会限制后台联网，可能让特权服务启动失败或掉线；请把省电策略设为「无限制」。".t()
+            },
+            actionLabel = if (state.battery == PermissionStatus.GRANTED) "管理".t() else "去设置".t(),
+            onAction = onOpenBattery,
         )
     }
 }
@@ -559,17 +588,18 @@ private fun PermissionRow(
 }
 
 /**
- * 功能：渲染「特权服务」分节——状态、配对与启动
- * 参数：state 设置页状态；onStartPairing 发起配对；onStartService 手动拉起壳进程；onClearKey 清除 adb 密钥
+ * 功能：渲染「特权服务」分节——状态、配对入口与启动
+ * 参数：state 设置页状态；onOpenPairingGuide 进入配对引导页；onStartService 手动拉起壳进程；
+ *       onClearKey 清除 adb 密钥
  * 返回：无
  *
- * 配对码在通知栏里输入，不在应用内弹框：HyperOS 在设置失去前台的瞬间就销毁系统的
- * 配对对话框，配对端口随之关闭；通知栏输入不切前台，端口才能活着。
+ * 配对的分步说明与系统跳转都在配对引导页里：那里的步骤会随状态变化，
+ * 本页只保留一句去向，避免两处说明各说各的。
  */
 @Composable
 private fun PrivilegeSection(
     state: SettingsUiState,
-    onStartPairing: () -> Unit,
+    onOpenPairingGuide: () -> Unit,
     onStartService: () -> Unit,
     onClearKey: () -> Unit,
 ) {
@@ -604,7 +634,7 @@ private fun PrivilegeSection(
             )
             if (!adb.paired) {
                 Text(
-                    text = "在系统「开发者选项 → 无线调试」里点「使用配对码配对设备」，再点下面的按钮，下拉通知栏把 6 位码回复进去。全过程不需要切回 Mimir。".t(),
+                    text = "还没配对：点「配对无线调试」，按分步引导完成。配对码在通知栏里输入，全过程不需要切回 Mimir。".t(),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.bodyMuted,
                     modifier = Modifier.padding(top = MimirSpacing.sm),
@@ -636,7 +666,7 @@ private fun PrivilegeSection(
                         adb.paired -> "重新配对".t()
                         else -> "配对无线调试".t()
                     },
-                    onClick = onStartPairing,
+                    onClick = onOpenPairingGuide,
                     kind = PillKind.Outline,
                     height = MimirSpacing.buttonMd,
                     enabled = !adb.busy,
@@ -848,7 +878,7 @@ private fun AsrSection(
     val colors = LocalMimirColors.current
     SectionBlock(title = "语音识别".t(), emphasized = true) {
         Column(modifier = settingsCard()) {
-            KeyValueRow(key = "引擎 / 模型".t(), value = "sherpa-onnx · zh-streaming", mono = true)
+            KeyValueRow(key = "引擎 / 模型".t(), value = "sherpa-onnx · zh-en-streaming", mono = true)
             Row(
                 modifier = Modifier.padding(top = MimirSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
@@ -874,6 +904,119 @@ private fun AsrSection(
                 )
             }
         }
+    }
+}
+
+/**
+ * 功能：渲染悬浮球分节——总开关、全局开关、交互说明与无障碍/麦克风缺项提示
+ * 参数：state 设置页状态；onToggleEnabled 总开关切换回调；onToggleGlobal 全局开关切换回调；
+ *       onOpenAccessibility 去开无障碍；onRequestMic 申请麦克风权限
+ * 返回：无
+ */
+@Composable
+private fun FloatingBubbleSection(
+    state: SettingsUiState,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleGlobal: (Boolean) -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onRequestMic: () -> Unit,
+) {
+    val colors = LocalMimirColors.current
+    SectionBlock(title = "悬浮球".t(), emphasized = true) {
+        Column(modifier = settingsCard()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MimirSpacing.md),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "是否开启悬浮球".t(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = "总开关：关闭后悬浮球不再显示。开启后：按住说话，松开预览；预览时单击发送，按住重新识别，点击文字可改字；双击悬浮球打开 Mimir。".t(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.bodyMuted,
+                        modifier = Modifier.padding(top = MimirSpacing.xxs),
+                    )
+                }
+                MimirSwitch(
+                    checked = state.floatingBubbleEnabled,
+                    onCheckedChange = onToggleEnabled,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = MimirSpacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MimirSpacing.md),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "全局悬浮球".t(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.floatingBubbleEnabled) colors.ink else colors.muted,
+                    )
+                    Text(
+                        text = "开启后不论 Mimir 是否打开，悬浮球一直都在；关闭后仅在 Mimir 开启时显示，划掉或关闭 Mimir 进程后悬浮球消失。".t(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.bodyMuted,
+                        modifier = Modifier.padding(top = MimirSpacing.xxs),
+                    )
+                }
+                MimirSwitch(
+                    checked = state.floatingBubbleGlobal,
+                    onCheckedChange = onToggleGlobal,
+                    enabled = state.floatingBubbleEnabled,
+                )
+            }
+            if (state.floatingBubbleEnabled && state.accessibility != PermissionStatus.GRANTED) {
+                FloatingHintRow(
+                    text = "无障碍服务未开启，悬浮球不会显示".t(),
+                    actionLabel = "去开启".t(),
+                    onAction = onOpenAccessibility,
+                )
+            }
+            if (state.floatingBubbleEnabled && state.microphone != PermissionStatus.GRANTED) {
+                FloatingHintRow(
+                    text = "未授予麦克风权限，按住悬浮球无法收音".t(),
+                    actionLabel = "去授权".t(),
+                    onAction = onRequestMic,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 功能：渲染悬浮球分节里的一行缺项提示与操作
+ * 参数：text 提示文案；actionLabel 操作文案；onAction 操作回调
+ * 返回：无
+ */
+@Composable
+private fun FloatingHintRow(
+    text: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val colors = LocalMimirColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = MimirSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MimirSpacing.sm),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.error,
+            modifier = Modifier.weight(1f),
+        )
+        TextActionButton(text = actionLabel, onClick = onAction)
     }
 }
 

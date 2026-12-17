@@ -34,133 +34,13 @@ data class Anchor(
     val validUntil: Long? = null,
 )
 
-/**
- * 配方中的一步。
- *
- * @property actionKind 动作类型
- * @property anchor 当前步锚点；执行前只校验这一级锚点
- * @property pagePath 该步所在页面路径
- * @property parameterSlots 参数槽位占位名到取值的映射
- */
-data class ProcedureStep(
-    val actionKind: ActionKind,
-    val anchor: Anchor?,
-    val pagePath: String?,
-    val parameterSlots: Map<String, String> = emptyMap(),
-)
 
-/**
- * 配方树的一个动作节点（第四层）。
- *
- * @property id 节点标识；用户删改与排序都按它定位
- * @property actionKind 动作类型
- * @property title 用户可读的动作名，默认取锚点文本
- * @property anchor 执行前只校验这一级锚点
- * @property parameterSlots 参数槽位占位名到取值的映射
- */
-data class ProcedureAction(
-    val id: String,
-    val actionKind: ActionKind,
-    val title: String,
-    val anchor: Anchor?,
-    val parameterSlots: Map<String, String> = emptyMap(),
-)
 
-/**
- * 配方树的一个页面节点（第三层）。
- *
- * App 与任务是配方的字段（第一、二层），页面与动作才是树的节点；
- * UI 把四层一起展示，但存储上只需这两级——层级再深就变成"通用图"，检索与编辑都会失控。
- *
- * @property id 节点标识
- * @property title 页面名，默认取 Activity 简名，用户可改
- * @property pagePath 页面标识（Activity 名）；同一 Activity 内的多段用序号区分
- * @property signature 页面静态文本集合；用于判断"这一页有没有变"
- * @property actions 该页面上的动作，按执行顺序
- */
-data class ProcedurePage(
-    val id: String,
-    val title: String,
-    val pagePath: String?,
-    val signature: List<String> = emptyList(),
-    val actions: List<ProcedureAction> = emptyList(),
-)
 
-/**
- * 配方记忆。
- *
- * @property id 唯一标识
- * @property packageName 归属 App
- * @property taskType 任务类型
- * @property stableKey 包名 + 任务类型 + 页面路径 + 前后置条件的规范化摘要
- * @property category 人的分类标签，不参与检索
- * @property title 配方名
- * @property precondition 入口前置条件锚点
- * @property pages 配方树：页面 → 动作；App 与任务是本对象的字段，构成四层
- * @property postcondition 后置条件描述
- * @property pageSignature 规范化静态文本集合，用于结构相似度比较
- * @property structureSignature 语言无关的结构签名（资源 ID / 控件类名 + 标志），用于跨语言页面匹配
- * @property source 来源
- * @property status 状态
- * @property successCount 成功次数（只统计不同 task_id 的独立验证）
- * @property failCount 失败次数
- * @property confidence 派生置信度，公式见 §2.5.4
- * @property appVersionCode 写入时的 App 版本
- * @property validUntil 有效期（毫秒）；仅 A5 兜底锚点需要
- * @property lastVerifiedAt 上次后置条件达成时间（毫秒）
- * @property createdAt 创建时间戳（毫秒）
- */
-data class Procedure(
-    val id: String,
-    val packageName: String,
-    val taskType: String,
-    val stableKey: String,
-    val category: String,
-    val title: String,
-    val precondition: List<Anchor>,
-    val pages: List<ProcedurePage>,
-    val postcondition: List<String>,
-    val pageSignature: List<String>,
-    /**
-     * 语言无关的结构签名：资源 ID，或"类名 + 可点击/可编辑"。
-     *
-     * 只在页面文本签名因语言切换而不可比时作为第二判据；为空表示该页没有可用结构证据。
-     */
-    val structureSignature: List<String> = emptyList(),
-    val source: MemorySource,
-    val status: MemoryStatus,
-    val successCount: Int,
-    val failCount: Int,
-    val confidence: Double,
-    val appVersionCode: Int,
-    val validUntil: Long?,
-    val lastVerifiedAt: Long,
-    val createdAt: Long,
-    /**
-     * 最近一次计入成功次数的任务标识。
-     *
-     * 只用于"不同 task_id 才计数"的去重（§2.5.5），不参与检索、不进 prompt、不导出。
-     */
-    val lastTaskId: String? = null,
-) {
 
-    /**
-     * 扁平步骤视图：由 [pages] 派生，供检索、参数填充与旧导出格式使用。
-     *
-     * 存储真值只有树；steps 是只读投影，不允许单独修改——否则同一份配方会出现两个版本。
-     */
-    val steps: List<ProcedureStep>
-        get() = pages.flatMap { page ->
-            page.actions.map { action ->
-                ProcedureStep(
-                    actionKind = action.actionKind,
-                    anchor = action.anchor,
-                    pagePath = page.pagePath,
-                    parameterSlots = action.parameterSlots,
-                )
-            }
-        }
-}
+
+
+
 
 /**
  * 偏好类别（设计文档 §5.6）。

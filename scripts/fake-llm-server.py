@@ -19,6 +19,8 @@
     FAKE_STUCK_TAP   置 1 时 Executor 反复点空白坐标（可能切到别的页面，用于越界）
     FAKE_STUCK_WAIT  置 1 时 Executor 反复 wait，构造 STUCK
     FAKE_REPLAN_ALWAYS 置 1 时 Executor 每次都 replan，构造重规划耗尽
+    FAKE_JUDGE_ACHIEVED 完成判定分支：留空按页面是否出现「关于 / Android 版本」判定，
+                     置 1 / 0 强制判定通过或不通过（通过时证据取页面第一条文本）
 
   PowerShell 示例：
     $env:FAKE_TAP_LABELS='网络和互联网,互联网,AndroidWifi,移除'
@@ -68,6 +70,9 @@ FAKE_BAD_PLAN = os.environ.get("FAKE_BAD_PLAN", "") not in ("", "0")
 FAKE_STUCK_TAP = os.environ.get("FAKE_STUCK_TAP", "") not in ("", "0")
 FAKE_STUCK_WAIT = os.environ.get("FAKE_STUCK_WAIT", "") not in ("", "0")
 FAKE_REPLAN_ALWAYS = os.environ.get("FAKE_REPLAN_ALWAYS", "") not in ("", "0")
+
+# 完成判定分支：留空按页面文本判断，置 1 / 0 强制判定通过或不通过。
+FAKE_JUDGE_ACHIEVED = os.environ.get("FAKE_JUDGE_ACHIEVED", "")
 
 # 预算步数：>1 时规划器返回最多 48 步（6 子任务 × 8 步），执行器用额外 wait
 # 把总动作数补到 N，用来验证步数预算（maxSteps）与"计划走完直接进验证"。
@@ -368,6 +373,27 @@ class Handler(BaseHTTPRequestHandler):
         if "结果总结器" in system or "You summarize what a phone automation task" in system:
             reply = None
             content = summary_text(system)
+        elif "完成判定员" in system:
+            # 完成判定剧本：证据只能取页面文本行（"- xxx"），与真后端一样会被本地逐字复核。
+            texts = [
+                line.strip()[2:].strip()
+                for line in user.splitlines()
+                if line.strip().startswith("- ") and len(line.strip()) > 2
+            ]
+            joined = " ".join(texts)
+            if FAKE_JUDGE_ACHIEVED in ("0", "1"):
+                achieved = FAKE_JUDGE_ACHIEVED == "1"
+            else:
+                achieved = any(hint in joined for hint in ("Android 版本", "关于"))
+            content = json.dumps(
+                {
+                    "achieved": achieved,
+                    "evidence": texts[:1] if achieved else [],
+                    "reason": "假后端判定：%s" % ("页面包含目标文本" if achieved else "页面没有可证明完成的文本"),
+                },
+                ensure_ascii=False,
+            )
+            reply = None
         elif "任务解析器" in system:
             CALLS["executor"] = 0
             CALLS["position"] = 0

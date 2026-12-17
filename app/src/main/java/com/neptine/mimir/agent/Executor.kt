@@ -52,7 +52,8 @@ class Executor @Inject constructor(
             extra = "task=${payload.sections.taskSpec} step=${payload.sections.planStep} " +
                 "mem=${payload.sections.memories} cred=${payload.sections.credentials} " +
                 "hist=${payload.sections.history} elements=${payload.sections.elements} " +
-                "memHits=${request.memories.size} creds=${request.credentials.size}",
+                "skill=${request.skillText.length} " +
+                "creds=${request.credentials.size}",
         )
         val messages = buildMessages(payload)
 
@@ -139,7 +140,8 @@ data class ExecutorRequest(
     val cursor: PlanCursor,
     val recentSteps: List<AuditEntity>,
     val snapshot: ObservationSnapshot,
-    val memories: List<MemoryHit>,
+    /** 记忆 v2 的经验正文（按功能域选一份）；没有可注入内容时为空串。 */
+    val skillText: String = "",
     val credentials: List<CredentialRecord> = emptyList(),
 ) {
 

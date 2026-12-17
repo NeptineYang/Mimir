@@ -6,7 +6,7 @@ import android.content.Intent
 /** 通用任务词：已装 App 名只覆盖「名词」，动作类高频词在这里补一小份。 */
 private val TASK_WORDS = listOf("外卖", "购物车", "下单", "结算", "搜索", "播放", "发送", "导航", "评价")
 
-/** 只用纯中文标签：模型建模单元是 cjkchar，含字母或符号的词喂进去不会生效。 */
+/** 热词只收纯中文 App 名：英文名大小写与 BPE 分词噪声较大，暂不喂入热词。 */
 private val CHINESE_ONLY = Regex("^[\\u4e00-\\u9fa5]{2,6}$")
 
 /**

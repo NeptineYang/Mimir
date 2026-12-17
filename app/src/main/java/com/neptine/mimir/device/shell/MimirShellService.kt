@@ -41,6 +41,23 @@ class MimirShellService : IMimirShell.Stub() {
 
     private val ime = ImeSwitcher()
 
+    private val appOps = AppOpsController()
+
+    /**
+     * 功能：读取目标 App 的 VIBRATE 应用操作模式
+     * 参数：packageName 目标包名
+     * 返回：allow/ignore/default 等；读不到为空串
+     */
+    override fun getVibrateMode(packageName: String): String = appOps.getVibrateMode(packageName)
+
+    /**
+     * 功能：设置目标 App 的 VIBRATE 应用操作模式
+     * 参数：packageName 目标包名；mode 模式
+     * 返回：命令成功为 true
+     */
+    override fun setVibrateMode(packageName: String, mode: String): Boolean =
+        appOps.setVibrateMode(packageName, mode)
+
     /**
      * 功能：创建私有虚拟屏
      * 参数：name 屏名；width/height 原生像素；dpi 密度
@@ -120,6 +137,17 @@ class MimirShellService : IMimirShell.Stub() {
      */
     override fun removeTasksOutside(packageName: String, displayId: Int): Boolean =
         tasks.removeOutside(packageName, displayId)
+
+    /**
+     * 功能：移除目标包在指定显示上的任务（不动主屏那份）
+     * 参数：packageName 目标包名；displayId 目标显示
+     * 返回：至少移除一个任务为 true
+     *
+     * 任务收尾销毁副屏前调用：部分 ROM 会把已销毁内容的任务留在最近任务里，
+     * 缩略图是白屏、点开回到 App 首页。
+     */
+    override fun removeTasksOnDisplay(packageName: String, displayId: Int): Boolean =
+        tasks.removeOnDisplay(packageName, displayId)
 
     /**
      * 功能：清理目标包在指定显示内/外的全部任务

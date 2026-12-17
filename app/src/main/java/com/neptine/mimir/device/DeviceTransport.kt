@@ -23,6 +23,9 @@ interface DeviceTransport {
     /** 应用枚举端口。 */
     val packages: PackagePort
 
+    /** 应用操作端口；任务期静音目标 App 振动。 */
+    val appOps: AppOpsPort
+
     /**
      * 功能：判断当前宿主是否可用（Shizuku binder 与授权是否就绪）
      * 参数：无

@@ -2,6 +2,7 @@ package com.neptine.mimir.di
 
 import com.neptine.mimir.device.CapabilityProbe
 import com.neptine.mimir.device.DeviceTransport
+import com.neptine.mimir.device.MainDisplaySpecProvider
 import com.neptine.mimir.device.shizuku.ShizukuCapabilityProbe
 import com.neptine.mimir.observation.AccessibilityTreeProvider
 import com.neptine.mimir.observation.ConsistentObservationAssembler
@@ -77,7 +78,7 @@ object ObservationModule {
 
     /**
      * 功能：提供启动期能力探针
-     * 参数：transport 设备能力总入口；trees 控件树；screenshots 截图
+     * 参数：transport 设备能力总入口；trees 控件树；screenshots 截图；displaySpec 建屏参数
      * 返回：探针实现
      */
     @Provides
@@ -86,5 +87,6 @@ object ObservationModule {
         transport: DeviceTransport,
         trees: TreeProvider,
         screenshots: ScreenshotProvider,
-    ): CapabilityProbe = ShizukuCapabilityProbe(transport, trees, screenshots)
+        displaySpec: MainDisplaySpecProvider,
+    ): CapabilityProbe = ShizukuCapabilityProbe(transport, trees, screenshots, displaySpec)
 }

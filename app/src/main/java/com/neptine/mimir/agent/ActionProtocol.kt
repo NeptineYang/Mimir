@@ -51,6 +51,7 @@ object ActionProtocol {
             "input" -> inputAction(payload, snapshot)
             "credential" -> credentialAction(payload, snapshot)
             "swipe" -> swipeAction(payload, snapshot)
+            "scroll_to" -> scrollToAction(payload, snapshot)
             "back" -> AgentAction.Do(ActionKind.BACK, snapshot.observationId, targetFingerprint = null)
             "home" -> AgentAction.Do(ActionKind.HOME, snapshot.observationId, targetFingerprint = null)
             "launch" -> launchAction(payload, snapshot)
@@ -80,16 +81,13 @@ object ActionProtocol {
     }
 
     /**
-     * 功能：从原始输出里截出第一个 JSON 对象
+     * 功能：从原始输出里截出第一个合法 JSON 对象
      * 参数：raw 模型原始输出
      * 返回：解析后的对象；找不到或不合法时为 null
+     *
+     * 与 Planner 共用 [LlmJson.extract]：按括号配对截取，多写一个结尾 `}` 也能读出对象。
      */
-    private fun extractJsonObject(raw: String): JsonObject? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return runCatching { json.parseToJsonElement(raw.substring(start, end + 1)).jsonObject }.getOrNull()
-    }
+    private fun extractJsonObject(raw: String): JsonObject? = LlmJson.extract(raw, json)
 
     /**
      * 功能：解析点击动作
@@ -221,19 +219,146 @@ object ActionProtocol {
     /**
      * 功能：解析滑动手势
      * 参数：payload 模型输出对象；snapshot 当前观察
-     * 返回：带原生像素轨迹的滑动动作
+     * 返回：带原生像素轨迹与总时长的滑动动作
+     *
+     * 锚点优先级：element（在该元素范围内滑）> point（归一化坐标）> 屏幕中心。
+     * 旧实现固定从屏幕中心起滑：底部弹窗里的日期/小时/分钟滚轮不在中心，
+     * 滑动全部落在弹窗外，模型怎么滑都改不动值（真机日历任务实测）。
      */
     private fun swipeAction(payload: JsonObject, snapshot: ObservationSnapshot): AgentAction.Do {
         val direction = payload["direction"]?.jsonPrimitive?.content?.lowercase() ?: "up"
         val distance = payload["distance"]?.jsonPrimitive?.intOrNull ?: DEFAULT_SWIPE_PERCENT
-        val path = swipePath(direction, distance, snapshot)
+        val anchor = swipeAnchor(payload, snapshot)
+        val duration = payload["duration"]?.jsonPrimitive?.intOrNull?.toLong()
+            ?.coerceIn(MIN_SWIPE_MS, MAX_SWIPE_MS)
+            ?: DEFAULT_SWIPE_MS
+        val repeat = payload["repeat"]?.jsonPrimitive?.intOrNull
+            ?.coerceIn(1, MAX_SWIPE_REPEAT) ?: 1
         return AgentAction.Do(
             kind = ActionKind.SWIPE,
             observationId = snapshot.observationId,
-            targetFingerprint = null,
-            swipePath = path,
+            // 元素锚定时带上指纹：后置条件据此识别"滚轮自己的值变了"，
+            // 否则滚轮只改文案、不改结构，会被判成没生效并累计到卡死
+            targetFingerprint = anchor.element?.let { fingerprintOf(it) },
+            // 锚定元素也记进编号：审计能直接看到"滑的是哪个滚轮"，卡死判定也能按目标分组
+            elementId = anchor.element?.index,
+            swipePath = swipePath(direction, distance, snapshot, anchor),
+            swipeDurationMs = duration,
+            swipeRepeat = repeat,
         )
     }
+
+    /**
+     * 功能：解析数值滚轮闭环动作
+     * 参数：payload 模型输出对象；snapshot 当前观察
+     * 返回：带目标数值的动作
+     * 抛出：缺少元素或目标值时抛 ActionParseException
+     *
+     * 模型只给"哪个滚轮 + 目标值"，由本地按实时值算最短差值并连续甩动。
+     * 小米时间滚轮一刻度约 6 格/次甩动，模型逐步微调会在 60 步预算内耗尽。
+     */
+    private fun scrollToAction(payload: JsonObject, snapshot: ObservationSnapshot): AgentAction.Do {
+        val element = requireElement(payload, snapshot)
+        val value = payload["value"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?: throw ActionParseException("scroll_to 动作缺少 value")
+        // 模型常把滚轮上的单位一起抄回来（"15时"/"00分"）；只接受整数会把一次正常调值
+        // 判成解析失败并直接结束任务（真机实测）。这里统一走滚轮解析，取出数值。
+        val target = WheelReader.parse(value)?.number
+            ?: throw ActionParseException("scroll_to 的 value 必须是数字或「15时/00分」，实际是「$value」")
+        return AgentAction.Do(
+            kind = ActionKind.SCROLL_TO,
+            observationId = snapshot.observationId,
+            targetFingerprint = fingerprintOf(element),
+            elementId = element.index,
+            text = target.toString(),
+        )
+    }
+
+    /**
+     * 功能：解析滑动锚点
+     * 参数：payload 模型输出对象；snapshot 当前观察
+     * 返回：起始中心与距离折算范围（元素尺寸或屏幕尺寸）
+     * 抛出：element 编号不存在时抛 ActionParseException
+     */
+    private fun swipeAnchor(payload: JsonObject, snapshot: ObservationSnapshot): SwipeAnchor {
+        val elementIndex = elementIndexOf(payload)
+        if (elementIndex != null) {
+            val element = snapshot.elements.firstOrNull { it.index == elementIndex }
+                ?: throw ActionParseException(
+                    "元素 #$elementIndex 不在当前元素表中（共 ${snapshot.elements.size} 个）",
+                )
+            return SwipeAnchor(
+                center = element.bounds.center,
+                spanWidth = element.bounds.width,
+                spanHeight = element.bounds.height,
+                element = element,
+            )
+        }
+        val point = runCatching { payload["point"]?.jsonObject }.getOrNull()
+        if (point != null) {
+            val (nx, ny) = parsePoint(point, snapshot)
+            return SwipeAnchor(
+                center = Point(
+                    x = (nx * snapshot.nativeWidth / NORM_MAX).toInt(),
+                    y = (ny * snapshot.nativeHeight / NORM_MAX).toInt(),
+                ),
+                spanWidth = snapshot.nativeWidth,
+                spanHeight = snapshot.nativeHeight,
+            )
+        }
+        return SwipeAnchor(
+            center = Point(snapshot.nativeWidth / 2, snapshot.nativeHeight / 2),
+            spanWidth = snapshot.nativeWidth,
+            spanHeight = snapshot.nativeHeight,
+        )
+    }
+
+    /**
+     * 功能：生成滑动轨迹
+     * 参数：direction 方向；distance 占锚定范围的比例（百分比，10–90）；
+     *       snapshot 当前观察；anchor 起始中心与折算范围
+     * 返回：13 个点的原生像素轨迹，全部夹在屏幕内
+     *
+     * 纵向按范围高度、横向按范围宽度折算：旧实现横向也用屏高，50% 时起点会
+     * 跑到屏幕外（1080 宽屏从 x=1140 起滑），横向日期轴/轮播根本滑不动。
+     */
+    private fun swipePath(
+        direction: String,
+        distance: Int,
+        snapshot: ObservationSnapshot,
+        anchor: SwipeAnchor,
+    ): List<Point> = buildSwipePath(
+        center = anchor.center,
+        spanWidth = anchor.spanWidth,
+        spanHeight = anchor.spanHeight,
+        direction = direction,
+        distancePercent = distance,
+        screenWidth = snapshot.nativeWidth,
+        screenHeight = snapshot.nativeHeight,
+    )
+
+    /** 滑动锚点：起始中心 + 距离折算范围（元素尺寸或屏幕尺寸）+ 锚定元素（坐标锚点为 null）。 */
+    private data class SwipeAnchor(
+        val center: Point,
+        val spanWidth: Int,
+        val spanHeight: Int,
+        val element: UiElement? = null,
+    )
+
+    /** 默认滑动距离（占锚定范围的百分比）。 */
+    private const val DEFAULT_SWIPE_PERCENT = 50
+
+    /** 默认滑动总时长（毫秒）。 */
+    private const val DEFAULT_SWIPE_MS = 300L
+
+    /** 滑动总时长下限：低于 100ms 只会甩飞，模型想精确调值也表达不出来。 */
+    private const val MIN_SWIPE_MS = 100L
+
+    /** 滑动总时长上限：再慢会被目标当成拖动而非滚动。 */
+    private const val MAX_SWIPE_MS = 2000L
+
+    /** 单次动作最多重复几次滑动；滚轮大跨度甩动用。 */
+    private const val MAX_SWIPE_REPEAT = 6
 
     /**
      * 功能：解析拉起应用动作
@@ -304,50 +429,59 @@ object ActionProtocol {
         )
     }
 
-    /**
-     * 功能：生成滑动轨迹
-     * 参数：direction 方向；distance 占屏高的百分比（0–100）；snapshot 当前观察
-     * 返回：12 个点的原生像素轨迹
-     */
-    private fun swipePath(direction: String, distance: Int, snapshot: ObservationSnapshot): List<Point> {
-        val width = snapshot.nativeWidth
-        val height = snapshot.nativeHeight
-        val span = (height * distance.coerceIn(10, 90) / 100).toFloat()
-        val centerX = width / 2f
-        val centerY = height / 2f
-
-        val (fromY, toY) = when (direction) {
-            "down" -> centerY - span / 2 to centerY + span / 2
-            "left" -> centerY to centerY
-            else -> centerY + span / 2 to centerY - span / 2
-        }
-        val (fromX, toX) = when (direction) {
-            "left" -> centerX + span / 2 to centerX - span / 2
-            "right" -> centerX - span / 2 to centerX + span / 2
-            else -> centerX to centerX
-        }
-
-        return (0..SWIPE_POINTS).map { step ->
-            val ratio = step.toFloat() / SWIPE_POINTS
-            Point(
-                x = (fromX + (toX - fromX) * ratio).toInt(),
-                y = (fromY + (toY - fromY) * ratio).toInt(),
-            )
-        }
-    }
-
-    /** 默认滑动距离（占屏高百分比）。 */
-    private const val DEFAULT_SWIPE_PERCENT = 50
-
-    /** 轨迹中间点数量；与执行层的缓动配合，避免直线匀速（§4.5）。 */
-    private const val SWIPE_POINTS = 12
-
     /** 异常信息里最多回显多少字模型输出。 */
     private const val RAW_LIMIT = 200
 
     /** 归一化坐标的满量程：模型给的 x/y 是 0–1000。 */
     private const val NORM_MAX = 1000.0
 }
+
+/**
+ * 功能：按锚定范围生成滑动轨迹
+ * 参数：center 起始中心；spanWidth/spanHeight 距离折算范围（元素或屏幕尺寸）；
+ *       direction 方向；distancePercent 占跨度百分比；screenWidth/screenHeight 屏幕尺寸
+ * 返回：13 个点的原生像素轨迹，全部夹在屏幕内
+ *
+ * 动作协议与数值滚轮闭环共用同一套几何：两处各写一份，横向折算或越界修复
+ * 迟早会漂移。
+ */
+internal fun buildSwipePath(
+    center: Point,
+    spanWidth: Int,
+    spanHeight: Int,
+    direction: String,
+    distancePercent: Int,
+    screenWidth: Int,
+    screenHeight: Int,
+): List<Point> {
+    val percent = distancePercent.coerceIn(MIN_SWIPE_PERCENT, MAX_SWIPE_PERCENT)
+    val verticalSpan = (spanHeight * percent / 100f).coerceAtLeast(1f)
+    val horizontalSpan = (spanWidth * percent / 100f).coerceAtLeast(1f)
+
+    val (fromX, toX, fromY, toY) = when (direction) {
+        "down" -> listOf(center.x, center.x, center.y - verticalSpan / 2, center.y + verticalSpan / 2)
+        "left" -> listOf(center.x + horizontalSpan / 2, center.x - horizontalSpan / 2, center.y, center.y)
+        "right" -> listOf(center.x - horizontalSpan / 2, center.x + horizontalSpan / 2, center.y, center.y)
+        else -> listOf(center.x, center.x, center.y + verticalSpan / 2, center.y - verticalSpan / 2)
+    }.map { it.toInt() }
+
+    return (0..SWIPE_POINTS).map { step ->
+        val ratio = step.toFloat() / SWIPE_POINTS
+        Point(
+            x = (fromX + (toX - fromX) * ratio).toInt().coerceIn(0, screenWidth - 1),
+            y = (fromY + (toY - fromY) * ratio).toInt().coerceIn(0, screenHeight - 1),
+        )
+    }
+}
+
+/** 滑动距离下限：更小的位移会被滚轮的吸附判成没动。 */
+private const val MIN_SWIPE_PERCENT = 10
+
+/** 滑动距离上限。 */
+private const val MAX_SWIPE_PERCENT = 90
+
+/** 轨迹中间点数量；与执行层的缓动配合，避免直线匀速（§4.5）。 */
+private const val SWIPE_POINTS = 12
 
 /** 动作解析失败；上层据此同 prompt 重试一次（§1.3 S4b）。 */
 class ActionParseException(message: String) : IllegalStateException(message)

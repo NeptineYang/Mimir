@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 悬浮球识别预览小窗的圆角深色底板；底色与圆形悬浮球素材一致。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#232128" />
+    <corners android:radius="16dp" />
+</shape>

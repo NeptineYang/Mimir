@@ -2,6 +2,7 @@ package com.neptine.mimir.ui.component
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -46,8 +47,12 @@ fun MimirSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                // 固定高度 + 内部滚动：ModalBottomSheet 的内容高度默认 wrapContent，
+                // 键盘弹出后只是把底部裁掉、滚不出保存按钮（2026-12-08 实测）。
+                // 给定高度后 imePadding 才能真正缩短可视区，键盘期间仍能滚到底部按钮。
+                .fillMaxHeight(0.92f)
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = MimirSpacing.lg)
                 .padding(bottom = MimirSpacing.xxl),
             content = content,

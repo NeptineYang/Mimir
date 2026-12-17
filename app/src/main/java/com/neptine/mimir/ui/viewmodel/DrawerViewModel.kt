@@ -50,7 +50,7 @@ class DrawerViewModel @Inject constructor(
     val badges: StateFlow<DrawerBadges?> = combine(
         database.taskDao().observeActive().map { it.size },
         seen.lastSeenTs.flatMapLatest { since ->
-            database.auditDao().countRiskEventsSince(0, since)
+            database.auditDao().countRiskEventsSince(0, AuditOutcomeRules.FAILURES, since)
         },
         privilege.status.map { it == PrivilegeStatus.READY },
     ) { active, attention, online ->

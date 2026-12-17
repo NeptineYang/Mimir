@@ -58,7 +58,8 @@ class PostCondition @Inject constructor() {
             return when (action.kind) {
                 ActionKind.WAIT -> EffectOutcome.CONFIRMED
                 ActionKind.LAUNCH -> launched(action, after.packageName)
-                ActionKind.BACK, ActionKind.HOME -> navigated(before, after.activityName, after.packageName)
+                ActionKind.BACK -> backEffect(before, after.elements, after.activityName, after.packageName)
+                ActionKind.HOME -> navigated(before, after.activityName, after.packageName)
                 ActionKind.TAP -> if (ocrComparable) {
                     tapEffect(before, action, after.elements, after.activityName, after.packageName)
                 } else {
@@ -78,15 +79,14 @@ class PostCondition @Inject constructor() {
             ActionKind.WAIT -> EffectOutcome.CONFIRMED
             ActionKind.LAUNCH -> launched(action, after.packageName)
             ActionKind.TEXT -> textLanded(action, after.elements.map { it.text.ifEmpty { it.contentDescription } })
-            ActionKind.BACK, ActionKind.HOME -> navigated(before, after.activityName, after.packageName)
+            ActionKind.BACK -> backEffect(before, after.elements, after.activityName, after.packageName)
+            ActionKind.HOME -> navigated(before, after.activityName, after.packageName)
             ActionKind.CREDENTIAL -> credentialEffect(before.elements, action, after.elements)
             ActionKind.TAP -> tapEffect(before, action, after.elements, after.activityName, after.packageName)
-            // 滑动到列表尽头时界面本来就不变，"没变化"不是"没生效"，因此只能给未知
-            ActionKind.SWIPE -> if (ElementDiff.between(before.elements, after.elements).structuralChange) {
-                EffectOutcome.CONFIRMED
-            } else {
-                EffectOutcome.OUTCOME_UNKNOWN
-            }
+            // 滑动到列表尽头时界面本来就不变，"没变化"不是"没生效"，因此只能给未知；
+            // 元素锚定的滑动（滚轮/列表）还要认"目标自己的文案变了"——滚轮只改值不改结构
+            ActionKind.SWIPE -> swipeEffect(before, action, after.elements)
+            ActionKind.SCROLL_TO -> scrollToEffect(action, after.elements)
         }
     }
 
@@ -105,7 +105,8 @@ class PostCondition @Inject constructor() {
         ActionKind.WAIT -> EffectOutcome.CONFIRMED
         ActionKind.LAUNCH -> launched(action, after.packageName)
         ActionKind.TEXT -> textLanded(action, after.elements.map { it.text.ifEmpty { it.contentDescription } })
-        ActionKind.BACK, ActionKind.HOME -> navigated(before, after.activityName, after.packageName)
+        ActionKind.BACK -> backEffect(before, after.elements, after.activityName, after.packageName)
+        ActionKind.HOME -> navigated(before, after.activityName, after.packageName)
         ActionKind.CREDENTIAL -> credentialEffect(before.elements, action, after.elements)
         ActionKind.TAP -> tapEffect(
             before,
@@ -115,12 +116,62 @@ class PostCondition @Inject constructor() {
             after.packageName,
             weak = true,
         )
-        ActionKind.SWIPE -> if (ElementDiff.between(before.elements, after.elements).structuralChange) {
+        ActionKind.SWIPE -> swipeEffect(before, action, after.elements)
+        ActionKind.SCROLL_TO -> scrollToEffect(action, after.elements)
+    }
+
+    /**
+     * 功能：判定滑动是否生效
+     * 参数：before 动作前观察；action 滑动动作；afterElements 动作后元素表
+     * 返回：CONFIRMED / OUTCOME_UNKNOWN
+     *
+     * 普通滑动没有目标，页面不变也可能只是滑到尽头；元素锚定的滑动（滚轮）会带指纹，
+     * 此时任意文案变化（含弹窗顶部的日期时间摘要）都算明确生效——小米滚轮节点自己的
+     * contentDescription 不随滚动更新，只看目标文案会误判成没生效。
+     */
+    private fun swipeEffect(
+        before: ObservationSnapshot,
+        action: AgentAction.Do,
+        afterElements: List<UiElement>,
+    ): EffectOutcome {
+        val diff = ElementDiff.between(before.elements, afterElements, action.targetFingerprint)
+        return if (changedForSwipe(action, diff)) {
             EffectOutcome.CONFIRMED
         } else {
             EffectOutcome.OUTCOME_UNKNOWN
         }
     }
+
+    /**
+     * 功能：判断数值滚轮是否到达目标值
+     * 参数：action scroll_to 动作；afterElements 动作后元素表
+     * 返回：读数等于目标值为 CONFIRMED；找不到或读不出为 OUTCOME_UNKNOWN
+     */
+    private fun scrollToEffect(action: AgentAction.Do, afterElements: List<UiElement>): EffectOutcome {
+        val fingerprint = action.targetFingerprint ?: return EffectOutcome.OUTCOME_UNKNOWN
+        val target = action.text?.toIntOrNull() ?: return EffectOutcome.OUTCOME_UNKNOWN
+        val wheel = findWheelElement(afterElements, fingerprint) ?: return EffectOutcome.OUTCOME_UNKNOWN
+        val reading = WheelReader.parse(wheel.text.ifEmpty { wheel.contentDescription })
+            ?: return EffectOutcome.OUTCOME_UNKNOWN
+        return if (reading.number == target) {
+            EffectOutcome.CONFIRMED
+        } else {
+            EffectOutcome.OUTCOME_UNKNOWN
+        }
+    }
+
+    /**
+     * 功能：判断滑动是否算生效
+     * 参数：action 滑动动作；diff 元素级差异
+     * 返回：生效为 true
+     *
+     * 普通滑动没有目标：只有结构变化（新增/消失/位移）才作数，页面不变可能只是滑到尽头。
+     * 元素锚定的滑动（滚轮/列表）放宽到任意文案变化：真机上小米滚轮只更新弹窗顶部的
+     * 日期时间摘要，滚轮节点自己的 contentDescription 不随滚动更新；只认目标文案会把
+     * 已经生效的滑动判成"没改变界面"，连续 3 次就误判卡死（日历任务实测）。
+     */
+    private fun changedForSwipe(action: AgentAction.Do, diff: ElementDiff): Boolean =
+        if (action.targetFingerprint != null) diff.anyChange else diff.structuralChange
 
     /**
      * 功能：判定点击是否改变了页面
@@ -129,8 +180,12 @@ class PostCondition @Inject constructor() {
      * 返回：三态结论
      *
      * 不再拿整树哈希定义成功：时钟、倒计时、轮播页码会让哈希每帧都变，把"什么都没发生"
-     * 判成 CONFIRMED。改为元素级 diff——只有结构变化、目标消失或目标文案变化才算生效；
+     * 判成 CONFIRMED。改为元素级 diff，并把易变文案（时间、页码）排除在变化之外；
      * 弱证据下看不到变化时给未知，因为页面可能只是还在动（§1.3 第 3 条）。
+     *
+     * 文案变化也算生效：计算器、数字键盘这类页面点下去只有显示区文字变，没有结构变化。
+     * 只认结构变化会把已经按下的键判成 NO_EFFECT，触发"幂等重按一次"，数字被按两遍，
+     * 模型再声明完成时算式已经乱了（计算器 `123+456` 走了 22 步）。
      */
     private fun tapEffect(
         before: ObservationSnapshot,
@@ -144,9 +199,8 @@ class PostCondition @Inject constructor() {
             return EffectOutcome.CONFIRMED
         }
         val diff = ElementDiff.between(before.elements, afterElements, action.targetFingerprint)
-        val changed = diff.structuralChange || diff.targetGone || diff.targetChanged
         return when {
-            changed -> EffectOutcome.CONFIRMED
+            diff.anyChange -> EffectOutcome.CONFIRMED
             weak -> EffectOutcome.OUTCOME_UNKNOWN
             else -> EffectOutcome.NO_EFFECT
         }
@@ -228,12 +282,35 @@ class PostCondition @Inject constructor() {
         text.filter { it.isLetterOrDigit() }.lowercase()
 
     /**
-     * 功能：判定返回 / Home 是否真的换了页面
+     * 功能：判定返回键是否真的换了页面
+     * 参数：before 动作前观察；afterElements 动作后元素表；activityName / packageName 动作后的前台
+     * 返回：三态结论
+     *
+     * 浏览器、微信这类单 Activity 应用里，返回键在同一个 Activity 内切换 WebView 历史或页面栈，
+     * Activity 名不变但整页内容都变了；只比 Activity 会把成功的返回判成 NO_EFFECT
+     * （2026-12-16 浏览器实测：从爱企查落地页返回百度结果页，元素变化 +52/-16 仍判 NO_EFFECT，
+     * 模型以为返回没生效又点回落地页）。因此 Activity 没变时要再看元素级差异。
+     */
+    private fun backEffect(
+        before: ObservationSnapshot,
+        afterElements: List<UiElement>,
+        activityName: String,
+        packageName: String,
+    ): EffectOutcome {
+        if (activityName != before.activityName || packageName != before.packageName) {
+            return EffectOutcome.CONFIRMED
+        }
+        val diff = ElementDiff.between(before.elements, afterElements)
+        return if (diff.anyChange) EffectOutcome.CONFIRMED else EffectOutcome.NO_EFFECT
+    }
+
+    /**
+     * 功能：判定 Home 是否真的换了页面
      * 参数：before 动作前观察；activityName / packageName 动作后的前台
      * 返回：前台 Activity 或包名变化则为已生效
      *
      * 只比 Activity 与包名，不比树哈希：页面在同一个 Activity 内重绘时，
-     * 树哈希会变，但那不代表返回键起了作用。
+     * 树哈希会变，但那不代表 Home 键起了作用。返回键另见 [backEffect]。
      */
     private fun navigated(
         before: ObservationSnapshot,

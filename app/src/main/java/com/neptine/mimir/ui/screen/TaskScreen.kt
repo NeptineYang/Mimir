@@ -85,14 +85,19 @@ import androidx.compose.runtime.setValue
 
 /**
  * 功能：任务页——一句话创建任务，同时看到进行中与本次已结束的任务
- * 参数：onOpenTakeover 打开某任务的接管页；onOpenSettings 跳到设置页配模型
+ * 参数：onOpenTakeover 打开某任务的接管页；onOpenSettings 跳到设置页配模型；
+ *       onOpenPairingGuide 跳到配对引导页修复特权服务
  * 返回：无
  *
  * 第一屏是引擎状态胶囊 + 输入区；need-human 任务用黑卡置顶处置入口，
  * 执行中任务用灰卡 + 分段进度 + 副屏缩略图。空态给 sleepy 吉祥物与一句引导。
  */
 @Composable
-fun TaskScreen(onOpenTakeover: (String) -> Unit, onOpenSettings: () -> Unit) {
+fun TaskScreen(
+    onOpenTakeover: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenPairingGuide: () -> Unit,
+) {
     val viewModel: TaskViewModel = hiltViewModel()
     val input by viewModel.input.collectAsStateWithLifecycle()
     val engine by viewModel.status.collectAsStateWithLifecycle()
@@ -149,8 +154,14 @@ fun TaskScreen(onOpenTakeover: (String) -> Unit, onOpenSettings: () -> Unit) {
     ) {
         MimirPageHeader(title = "任务".t())
 
+        // 特权服务与模型缺项都要换页面才能解决：前者进配对引导（取码、输码、启动都在那里），
+        // 后者进设置页；无障碍未开启就地跳系统设置。
         val fixEngine = {
-            if (engine.fix == EngineFix.MODEL) onOpenSettings() else viewModel.fixEngine()
+            when (engine.fix) {
+                EngineFix.MODEL -> onOpenSettings()
+                EngineFix.PRIVILEGE -> onOpenPairingGuide()
+                else -> viewModel.fixEngine()
+            }
         }
         val tasks = activeTasks
         if (engine.online) {

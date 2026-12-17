@@ -96,6 +96,21 @@ interface IMimirShell {
      */
     boolean setClipboardText(String text);
 
+    /**
+     * 读取指定 App 的 VIBRATE 应用操作模式（allow/ignore/default/deny/foreground）。
+     * 读不到或包名不存在时返回空串。
+     *
+     * 为什么需要：虚拟屏只能隔离显示，不能隔离物理马达；目标 App 在副屏上滚动滚轮时
+     * 触发的触感会振动整机，主屏用户能明显感觉到（§2.2 零干扰）。
+     */
+    String getVibrateMode(String packageName);
+
+    /**
+     * 设置指定 App 的 VIBRATE 应用操作模式；成功返回 true。
+     * 任务开始前设为 ignore，结束后恢复读到的原值。
+     */
+    boolean setVibrateMode(String packageName, String mode);
+
     /** 列出有启动入口的第三方应用包名。 */
     String[] launchablePackages();
 
@@ -114,4 +129,11 @@ interface IMimirShell {
      * 两者抢同一块虚拟屏与同一份日志。
      */
     void shutdown();
+
+    /**
+     * 移除目标包在指定显示上的任务（不动主屏那份）。
+     * 任务收尾销毁副屏前调用：部分 ROM 会把已销毁内容的任务留在最近任务里，
+     * 缩略图是白屏、点开回到 App 首页。返回至少清掉一个任务为 true。
+     */
+    boolean removeTasksOnDisplay(String packageName, int displayId);
 }

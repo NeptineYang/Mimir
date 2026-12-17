@@ -2,12 +2,12 @@ package com.neptine.mimir.device.shizuku
 
 import android.os.SystemClock
 import com.neptine.mimir.core.contract.DisplayHandle
-import com.neptine.mimir.core.contract.DisplaySpec
 import com.neptine.mimir.core.contract.Point
 import com.neptine.mimir.core.contract.ProbeId
 import com.neptine.mimir.core.contract.ProbeResult
 import com.neptine.mimir.device.CapabilityProbe
 import com.neptine.mimir.device.DeviceTransport
+import com.neptine.mimir.device.MainDisplaySpecProvider
 import com.neptine.mimir.observation.FrameFingerprint
 import com.neptine.mimir.observation.ScreenshotProvider
 import com.neptine.mimir.observation.TreeProvider
@@ -26,6 +26,7 @@ class ShizukuCapabilityProbe(
     private val transport: DeviceTransport,
     private val trees: TreeProvider,
     private val screenshots: ScreenshotProvider,
+    private val displaySpec: MainDisplaySpecProvider,
 ) : CapabilityProbe {
 
     /**
@@ -45,7 +46,7 @@ class ShizukuCapabilityProbe(
             return ProbeId.entries.map { ProbeResult(it, false, reason) }
         }
 
-        val handle = runCatching { transport.displays.create(DisplaySpec()) }.getOrElse { error ->
+        val handle = runCatching { transport.displays.create(displaySpec.current()) }.getOrElse { error ->
             // 这里既可能是建屏失败，也可能是 Shizuku UserService 没起来；
             // 统一叫"副屏不可用"，具体原因由异常消息给出（10s 超时曾被误报成建屏失败）。
             val reason = "副屏不可用：${error.message}"

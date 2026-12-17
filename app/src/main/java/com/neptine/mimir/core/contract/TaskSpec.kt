@@ -4,7 +4,7 @@ package com.neptine.mimir.core.contract
  * 任务不可变约束（设计文档 §1.3.1）。
  *
  * 任务创建时由自然语言解析并交用户确认；此后不能被子目标或模型输出覆盖。
- * Executor、Reviewer、Guard、Verifier 每一步都可读取它。
+ * Executor、CompletionJudge、Guard 每一步都可读取它。
  */
 data class TaskSpec(
     /** 任务标识。 */
@@ -104,15 +104,13 @@ enum class GrantSource {
  * 完成契约（设计文档 §4.4.1）。
  *
  * @property successBoundary 成功边界描述，如"订单已创建且用户未付款"
- * @property requiredFields 必须逐项核对的字段名，如 商品/数量/规格/收件人
+ * @property requiredFields 计划期猜测的可见文本片段；仅作完成判定的参考提示，不是硬门槛
  * @property allowedHandoffPoints 允许的人工交接点描述
- * @property requireSingleResult 是否断言目标结果恰好出现一次；双路复验硬要求
  */
 data class CompletionContract(
     val successBoundary: String,
     val requiredFields: List<String>,
     val allowedHandoffPoints: List<String> = emptyList(),
-    val requireSingleResult: Boolean = true,
 )
 
 /**

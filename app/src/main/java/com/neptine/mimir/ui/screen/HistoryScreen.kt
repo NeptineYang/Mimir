@@ -53,7 +53,6 @@ import com.neptine.mimir.ui.component.MimirPageHeader
 import com.neptine.mimir.ui.component.Pager
 import com.neptine.mimir.ui.component.PillButton
 import com.neptine.mimir.ui.component.PillKind
-import com.neptine.mimir.ui.component.PreferenceEditorSheet
 import com.neptine.mimir.ui.component.StatusGlyph
 import com.neptine.mimir.ui.component.StatusShape
 import com.neptine.mimir.ui.component.TextActionButton
@@ -66,7 +65,6 @@ import com.neptine.mimir.ui.viewmodel.AuditRow
 import com.neptine.mimir.ui.viewmodel.HistoryDetail
 import com.neptine.mimir.ui.viewmodel.HistoryFilter
 import com.neptine.mimir.ui.viewmodel.HistoryViewModel
-import com.neptine.mimir.ui.viewmodel.PreferenceDraft
 import com.neptine.mimir.ui.viewmodel.RunStats
 import com.neptine.mimir.ui.viewmodel.TaskRow
 import com.neptine.mimir.ui.viewmodel.canReopenResult
@@ -98,8 +96,6 @@ fun HistoryScreen(
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     val colors = LocalMimirColors.current
     var pendingRemoval by remember { mutableStateOf<TaskRow?>(null) }
-    var pendingPreference by remember { mutableStateOf<PreferenceDraft?>(null) }
-    var preferenceError by remember { mutableStateOf<String?>(null) }
 
     val current = pageState
     LazyColumn(
@@ -171,10 +167,6 @@ fun HistoryScreen(
                     onToggle = { viewModel.toggleExpanded(row.taskId) },
                     onOpenAudit = { onOpenAudit(row.taskId) },
                     onOpenResult = { viewModel.openResult(row.taskId) },
-                    onRemember = {
-                        preferenceError = null
-                        pendingPreference = preferenceDraftOf(row)
-                    },
                     onRemove = { pendingRemoval = row },
                 )
             }
@@ -216,40 +208,7 @@ fun HistoryScreen(
             }
         }
     }
-
-    pendingPreference?.let { draft ->
-        PreferenceEditorSheet(
-            draft = draft,
-            error = preferenceError,
-            onChange = { pendingPreference = it },
-            onSave = {
-                viewModel.savePreference(
-                    draft = draft,
-                    onFailure = { preferenceError = it },
-                    onSaved = { pendingPreference = null },
-                )
-            },
-            onCancel = { pendingPreference = null },
-        )
-    }
 }
-
-/**
- * 功能：把一条历史任务预填成偏好草稿
- * 参数：row 任务行
- * 返回：偏好草稿；标题取任务原话前 24 字，作用域取任务包名
- *
- * 预填内容只是起点，保存前必须由用户确认——这是"任务后确认"而不是自动学习。
- */
-private fun preferenceDraftOf(row: TaskRow): PreferenceDraft = PreferenceDraft(
-    id = null,
-    category = PreferenceCategory.GENERAL,
-    subject = "",
-    title = row.inputText.take(24),
-    content = row.inputText,
-    value = "",
-    scope = row.packageName,
-)
 
 /**
  * 功能：渲染运行统计展开内容（六数字 + 耗时构成 + 终态分布 + 失败分类 + 原因码）
@@ -403,6 +362,7 @@ private fun historyTitle(step: AuditRow): String {
 private fun actionVerb(actionKind: String): String? = when (actionKind) {
     "TAP" -> "点击".t()
     "SWIPE" -> "滑动".t()
+    "SCROLL_TO" -> "调整滚轮".t()
     "TEXT" -> "输入".t()
     "BACK" -> "返回".t()
     "HOME" -> "回主屏".t()
@@ -423,7 +383,7 @@ private fun HistoryFilter.label(): String = when (this) {
 /**
  * 功能：渲染历史中的一条任务（手风琴：折叠行 + 展开灰卡）
  * 参数：row 任务展示模型；detail 当前展开项；onToggle 展开/收起；onOpenAudit 打开完整审计回放；
- *       onOpenResult 重新打开结果页；onRemember 记偏好；onRemove 请求删除
+ *       onOpenResult 重新打开结果页；onRemove 请求删除
  * 返回：无
  *
  * 折叠态保留原话、步数/调用、失败原因与时间——它们是"要不要展开"的判断依据。
@@ -436,7 +396,6 @@ private fun HistoryRow(
     onToggle: () -> Unit,
     onOpenAudit: () -> Unit,
     onOpenResult: () -> Unit,
-    onRemember: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val colors = LocalMimirColors.current
@@ -580,13 +539,6 @@ private fun HistoryRow(
                     PillButton(
                         text = "审计回放".t(),
                         onClick = onOpenAudit,
-                        kind = PillKind.Outline,
-                        height = MimirSpacing.buttonSm,
-                    )
-                    // 展开面板是 canvasSofter 底：灰胶囊会与底色糊在一起，改描边档
-                    PillButton(
-                        text = "记偏好".t(),
-                        onClick = onRemember,
                         kind = PillKind.Outline,
                         height = MimirSpacing.buttonSm,
                     )

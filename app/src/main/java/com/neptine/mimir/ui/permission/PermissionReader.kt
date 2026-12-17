@@ -1,17 +1,50 @@
 package com.neptine.mimir.ui.permission
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import com.neptine.mimir.device.selfhost.PrivilegeMonitor
 import com.neptine.mimir.device.selfhost.PrivilegeStatus
 import com.neptine.mimir.service.MimirAccessibilityService
-import com.neptine.mimir.service.RESULT_CHANNEL_ID
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * 功能：构造开发者选项页面的跳转意图，并让系统定位到「无线调试」条目
+ * 参数：clearTask 是否清掉设置任务（引导页按钮传 true，通知正文传 false）
+ * 返回：带定位参数、可直接启动或放进通知 PendingIntent 的意图
+ *
+ * 无线调试是开发者选项里的二级页面，没有公开的独立入口：SDK 里没有对应的 action 常量，
+ * API 37 模拟器上也无法解析。参考实现 Shizuku 的配对指南（AdbPairingTutorialActivity）
+ * 同样只跳到开发者选项，并带上这个参数。实测（模拟器 + 小米 13 / HyperOS）：带上参数后
+ * 页面会滚动到「无线调试」条目；AOSP 上该条目还会被高亮，小米上未观察到高亮。
+ *
+ * 引导页的按钮要清掉设置任务：已存在的开发者选项实例不会重新定位到「无线调试」，
+ * 只有新实例才应用定位参数（与 Shizuku 一致）。通知正文则不能清：配对进行中清任务
+ * 会连带销毁系统的取码对话框，配对码当场失效。
+ */
+internal fun developerOptionsIntent(clearTask: Boolean = false): Intent {
+    val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        .putExtra(EXTRA_HIGHLIGHT_KEY, HIGHLIGHT_WIRELESS_DEBUGGING)
+    return if (clearTask) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    } else {
+        intent
+    }
+}
+
+/** 设置页用于定位某个条目的参数名。 */
+private const val EXTRA_HIGHLIGHT_KEY = ":settings:fragment_args_key"
+
+/** 开发者选项里「无线调试」条目的定位标识。 */
+private const val HIGHLIGHT_WIRELESS_DEBUGGING = "toggle_adb_wireless"
 
 /** 单项权限的可用状态。 */
 enum class PermissionStatus {
@@ -25,20 +58,16 @@ enum class PermissionStatus {
     UNAVAILABLE,
 }
 
-/** 三项权限的读取结果。 */
+/** 各项权限的读取结果。 */
 data class PermissionSnapshot(
     /** 特权服务：配对 + 壳进程是否可用（见 [PrivilegeStatus]）。 */
     val privilege: PermissionStatus,
     val accessibility: PermissionStatus,
     val notifications: PermissionStatus,
-    /**
-     * 结果通知渠道的"悬浮通知"是否可用。
-     *
-     * MIUI/HyperOS 把"屏幕上方弹出通知"做成了**渠道级**开关，与渠道重要性分开存放。
-     * 渠道重要性设成 HIGH 只是初值，ROM 侧开关关着就照样不弹横幅，
-     * 所以这是"完成通知真的会弹出来"的独立前提，必须单独报给用户。
-     */
-    val resultBanner: PermissionStatus,
+    /** 省电策略：已不受电池优化限制（即「无限制」）为 GRANTED。 */
+    val battery: PermissionStatus,
+    /** 麦克风权限：悬浮球与任务页按住说话共用。 */
+    val microphone: PermissionStatus,
 )
 
 /**
@@ -56,24 +85,31 @@ class PermissionReader @Inject constructor(
 ) {
 
     /**
-     * 功能：读取三项权限的当前状态
+     * 功能：读取各项权限的当前状态
      * 参数：无
-     * 返回：三项状态快照
+     * 返回：各项状态快照
      *
      * 读之前先让状态机对齐一次：冷启动时 ViewModel 可能早于 Activity.onStart 读状态，
      * 不刷会拿到"还没配对"的初始值，任务页会短暂显示错误提示。
      */
     fun snapshot(): PermissionSnapshot {
-        // 读之前先让状态机对齐一次：冷启动时 ViewModel 可能早于 Activity.onStart 读状态，
-        // 不刷会拿到"还没配对"的初始值，任务页会短暂显示错误提示。
         privilegeMonitor.refresh()
         return PermissionSnapshot(
             privilege = readPrivilege(),
             accessibility = readAccessibility(),
             notifications = readNotifications(),
-            resultBanner = readResultBanner(),
+            battery = readBattery(),
+            microphone = readMicrophone(),
         )
     }
+
+    /**
+     * 功能：把特权服务的细分状态折成权限两态
+     * 参数：status 特权服务的细分状态
+     * 返回：已就绪为 GRANTED；缺配对、环境不满足或已断开都为 DENIED
+     */
+    fun privilegePermission(status: PrivilegeStatus): PermissionStatus =
+        if (status == PrivilegeStatus.READY) PermissionStatus.GRANTED else PermissionStatus.DENIED
 
     /**
      * 功能：打开系统的无障碍服务设置页
@@ -81,10 +117,7 @@ class PermissionReader @Inject constructor(
      * 返回：无
      */
     fun openAccessibilitySettings() {
-        context.startActivity(
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        startSettingsActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
     /**
@@ -95,21 +128,69 @@ class PermissionReader @Inject constructor(
      * 无线调试必须挂在 WLAN/以太网上，纯蜂窝下系统开关是灰的。
      */
     fun openWifiSettings() {
-        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        startSettingsActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
     }
 
     /**
-     * 功能：打开开发者选项页
+     * 功能：打开系统的开发者选项并定位到「无线调试」，系统没有该页面时回退
      * 参数：无
      * 返回：无
      *
-     * 无线调试没有稳定的独立 action，只能落到开发者选项让用户自行往下点。
+     * 回退顺序：开发者选项（高亮「无线调试」）→ 关于手机。
+     * 最后一级兜住"开发者选项还没打开"的机器：用户需要先在关于手机里连点版本号。
      */
-    fun openDeveloperOptions() {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    fun openWirelessDebuggingSettings() {
+        startFirstAvailable(
+            developerOptionsIntent(clearTask = true),
+            Intent(Settings.ACTION_DEVICE_INFO_SETTINGS),
         )
     }
+
+    /**
+     * 功能：打开系统的省电设置，引导把本应用的省电策略设为「无限制」
+     * 参数：无
+     * 返回：无
+     *
+     * 回退顺序：直接询问"是否允许始终在后台运行"的对话框 → 电池优化列表 → 应用信息页。
+     * 小米等 ROM 把省电策略放在应用信息页，前两级可能都不生效，所以必须留最后一级。
+     */
+    fun openBatterySettings() {
+        startFirstAvailable(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri()),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()),
+        )
+    }
+
+    /**
+     * 功能：构造指向本应用的数据地址，供需要 package: 数据的系统设置页使用
+     * 参数：无
+     * 返回：package:<包名> 形式的 Uri
+     */
+    private fun packageUri(): Uri = Uri.parse("package:${context.packageName}")
+
+    /**
+     * 功能：按优先级依次尝试打开系统页面，第一个成功的之后不再尝试
+     * 参数：intents 候选页面意图，按优先级排列
+     * 返回：无
+     */
+    private fun startFirstAvailable(vararg intents: Intent) {
+        intents.firstOrNull { startSettingsActivity(it) }
+    }
+
+    /**
+     * 功能：尝试打开一个系统设置页
+     * 参数：intent 目标页面的意图
+     * 返回：成功启动为 true；系统没有该页面或拒绝启动时为 false，不向外抛异常
+     *
+     * 用逐个启动加捕获来兜底，而不是先 resolveActivity：解析结果可能是选择器，
+     * 启动时仍会失败；直接捕获启动异常才能知道这一级到底能不能用。
+     */
+    private fun startSettingsActivity(intent: Intent): Boolean = runCatching {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure {
+        Log.w(TAG, "打开系统设置页失败：${intent.action} ${it.message}")
+    }.isSuccess
 
     /**
      * 功能：打开本应用的通知设置页
@@ -117,54 +198,10 @@ class PermissionReader @Inject constructor(
      * 返回：无
      */
     fun openAppNotificationSettings() {
-        context.startActivity(
+        startSettingsActivity(
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
         )
-    }
-
-    /**
-     * 功能：读取结果通知渠道的"悬浮通知"是否可用
-     * 参数：无
-     * 返回：渠道重要性仍为 HIGH → GRANTED；被下调 → DENIED；渠道尚未创建 → UNAVAILABLE
-     *
-     * ROM 把"悬浮通知"存成渠道的实际重要性，而不是另设一个标记：
-     * 打开开关 = 渠道保持 HIGH，关闭 = 渠道被下调成 LOW。
-     * 所以看渠道当前重要性就能判断横幅会不会弹。
-     *
-     * 渠道还没建出来时不报 DENIED：用户只是还没触发过一次结果通知，
-     * 这时该告诉他去哪儿开，而不是说他关掉了。
-     */
-    private fun readResultBanner(): PermissionStatus {
-        val manager = context.getSystemService(android.app.NotificationManager::class.java) ?: return PermissionStatus.DENIED
-        val channel = manager.getNotificationChannel(RESULT_CHANNEL_ID) ?: return PermissionStatus.UNAVAILABLE
-        return if (channel.importance >= android.app.NotificationManager.IMPORTANCE_HIGH) {
-            PermissionStatus.GRANTED
-        } else {
-            PermissionStatus.DENIED
-        }
-    }
-
-    /**
-     * 功能：打开结果通知渠道的设置页
-     * 参数：无
-     * 返回：无
-     *
-     * 跳到渠道级页面而不是应用级页面：ROM 把"悬浮通知"做成渠道级开关，
-     * 应用级页面上没有这一项，用户在那里找不到要开的地方。
-     * 部分 ROM 不认这个 action，失败时退回应用级通知设置页。
-     */
-    fun openResultChannelSettings() {
-        val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            .putExtra(Settings.EXTRA_CHANNEL_ID, RESULT_CHANNEL_ID)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (channelIntent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(channelIntent)
-        } else {
-            openAppNotificationSettings()
-        }
     }
 
     /**
@@ -186,8 +223,33 @@ class PermissionReader @Inject constructor(
      * 状态由 [PrivilegeMonitor] 统一算，这里只做映射：界面要区分"没配对"还是"没启动"
      * 时读 monitor 的具体状态，而不是从三态里猜。
      */
-    private fun readPrivilege(): PermissionStatus =
-        if (privilegeMonitor.status.value == PrivilegeStatus.READY) {
+    private fun readPrivilege(): PermissionStatus = privilegePermission(privilegeMonitor.status.value)
+
+    /**
+     * 功能：读取本应用的省电策略是否已不受电池优化限制
+     * 参数：无
+     * 返回：已在电池优化白名单（即「无限制」）→ GRANTED；否则 DENIED
+     *
+     * 只读不写：加入白名单必须由用户在系统页面确认，应用不能替用户决定。
+     */
+    private fun readBattery(): PermissionStatus {
+        val manager = context.getSystemService(PowerManager::class.java) ?: return PermissionStatus.DENIED
+        return if (manager.isIgnoringBatteryOptimizations(context.packageName)) {
+            PermissionStatus.GRANTED
+        } else {
+            PermissionStatus.DENIED
+        }
+    }
+
+    /**
+     * 功能：读取麦克风权限状态
+     * 参数：无
+     * 返回：已授予 RECORD_AUDIO → GRANTED；否则 DENIED
+     */
+    private fun readMicrophone(): PermissionStatus =
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
             PermissionStatus.GRANTED
         } else {
             PermissionStatus.DENIED
@@ -234,6 +296,6 @@ class PermissionReader @Inject constructor(
     }
 
     private companion object {
-        /** Shizuku 的包名；只用于服务未运行时把用户送到它的界面。 */
-        }
+        const val TAG = "PermissionReader"
+    }
 }

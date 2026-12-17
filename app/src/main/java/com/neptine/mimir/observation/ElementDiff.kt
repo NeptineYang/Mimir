@@ -80,8 +80,14 @@ data class ElementDiff(
                 if (distanceOf(previous, element) > MOVE_TOLERANCE_PX) {
                     moved += element
                 } else if (labelOf(previous) != labelOf(element)) {
-                    labelChanged += element
-                    if (target != null && matches(target, previous)) targetChanged = true
+                    // 时钟、页码、倒计时这类文案每帧都在变：算进变化集合会让任何一次点击
+                    // 都"看起来生效了"。摘掉它们不影响真正的文案变化（计算器显示区是数字，不是时间）。
+                    if (isVolatileLabel(labelOf(previous)) || isVolatileLabel(labelOf(element))) {
+                        unchanged++
+                    } else {
+                        labelChanged += element
+                        if (target != null && matches(target, previous)) targetChanged = true
+                    }
                 } else {
                     unchanged++
                 }
@@ -100,6 +106,26 @@ data class ElementDiff(
                 unchanged = unchanged,
             )
         }
+
+        /**
+         * 功能：判断一段文案是不是"每帧都会变"的易变文案
+         * 参数：text 元素文案
+         * 返回：时间（`12:30` / `12:30:45`）或页码（`1/5`）为 true
+         *
+         * 只排除这两类：它们与用户操作无关，却会让元素级 diff 每帧都报"文案变了"，
+         * 把没生效的点击判成生效。数字、日期、价格这些仍然算真实变化。
+         */
+        private fun isVolatileLabel(text: String): Boolean {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return false
+            return VOLATILE_LABEL_PATTERNS.any { it.matches(trimmed) }
+        }
+
+        /** 易变文案模式：时间（可带秒）与"当前页/总页"。 */
+        private val VOLATILE_LABEL_PATTERNS = listOf(
+            Regex("""^\d{1,2}:\d{2}(:\d{2})?$"""),
+            Regex("""^\d{1,3}\s*/\s*\d{1,3}$"""),
+        )
 
         /**
          * 功能：计算元素身份

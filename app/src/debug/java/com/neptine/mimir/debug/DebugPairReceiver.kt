@@ -79,6 +79,116 @@ class DebugPairReceiver : BroadcastReceiver() {
             return
         }
 
+        // action=notify-disabled 只验证"记忆被自动停用"的通知样式，不改任何数据。
+        if (intent.getStringExtra("action") == "notify-disabled") {
+            val pkg = intent.getStringExtra("pkg").orEmpty()
+            val cap = intent.getStringExtra("cap").orEmpty()
+            if (pkg.isEmpty() || cap.isEmpty()) {
+                Log.e(TAG, "notify-disabled: 缺少 pkg 或 cap")
+                return
+            }
+            runCatching {
+                EntryPointAccessors.fromApplication(
+                    context.applicationContext,
+                    DebugEntryPoint::class.java,
+                ).handoffNotifier().notifyMemoryDisabled(pkg, listOf(cap))
+            }.onSuccess { Log.i(TAG, "notify-disabled sent pkg=$pkg cap=$cap") }
+                .onFailure { Log.e(TAG, "notify-disabled 失败", it) }
+            return
+        }
+
+        // action=misfire 驱动记忆误用链路：不带 reset 时记一次误用，带 reset 时归零并恢复。
+        // 真实 STALE 难以稳定复现，用它验证同一段计数与停用逻辑。
+        if (intent.getStringExtra("action") == "misfire") {
+            val taskId = intent.getStringExtra("task_id").orEmpty()
+            val step = intent.getIntExtra("step", 1)
+            val pkg = intent.getStringExtra("pkg").orEmpty()
+            val cap = intent.getStringExtra("cap").orEmpty()
+            val reset = intent.getBooleanExtra("reset", false)
+            if (taskId.isEmpty() || pkg.isEmpty() || cap.isEmpty()) {
+                Log.e(TAG, "misfire: 缺少 task_id / pkg / cap")
+                return
+            }
+            val pending = goAsync()
+            thread(name = "debug-misfire") {
+                try {
+                    val retriever = EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        DebugEntryPoint::class.java,
+                    ).memorySkillRetriever()
+                    if (reset) {
+                        val ok = runBlocking { retriever.resetMisfire(pkg, cap) }
+                        Log.i(TAG, "misfire reset=$ok pkg=$pkg cap=$cap")
+                    } else {
+                        val outcome = runBlocking { retriever.recordMisfire(taskId, step, pkg) }
+                        Log.i(
+                            TAG,
+                            "misfire step=$step touched=${outcome.touched} disabled=${outcome.disabled}",
+                        )
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "misfire 失败：${t.javaClass.simpleName} ${t.message}")
+                } finally {
+                    pending.finish()
+                }
+            }
+            return
+        }
+
+        // action=skill 只测记忆 v2 的检索：判功能域 + 渲染注入文本，不建屏不跑任务。
+        if (intent.getStringExtra("action") == "skill") {
+            val text = intent.getStringExtra("text").orEmpty()
+            val pkg = intent.getStringExtra("pkg").orEmpty()
+            if (text.isEmpty() || pkg.isEmpty()) {
+                Log.e(TAG, "skill: 缺少 text 或 pkg")
+                return
+            }
+            val pending = goAsync()
+            thread(name = "debug-skill") {
+                try {
+                    val retriever = EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        DebugEntryPoint::class.java,
+                    ).memorySkillRetriever()
+                    val capability = runBlocking {
+                        retriever.matchCapability("debug-${System.currentTimeMillis()}", text, pkg)
+                    }
+                    val body = runBlocking { retriever.render(pkg, capability) }
+                    Log.i(TAG, "skill cap=$capability len=${body.length} body=${body.take(200)}")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "skill 失败：${t.javaClass.simpleName} ${t.message}")
+                } finally {
+                    pending.finish()
+                }
+            }
+            return
+        }
+
+        // action=distill 对一条已成功的任务跑记忆提炼，用于不建屏验证 mem_skill 写入。
+        if (intent.getStringExtra("action") == "distill") {
+            val taskId = intent.getStringExtra("task_id").orEmpty()
+            if (taskId.isEmpty()) {
+                Log.e(TAG, "distill: 缺少 task_id")
+                return
+            }
+            val pending = goAsync()
+            thread(name = "debug-distill") {
+                try {
+                    val distiller = EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        DebugEntryPoint::class.java,
+                    ).memoryDistiller()
+                    runBlocking { distiller.distill(taskId) }
+                    Log.i(TAG, "distill done task=$taskId")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "distill 失败：${t.javaClass.simpleName} ${t.message}")
+                } finally {
+                    pending.finish()
+                }
+            }
+            return
+        }
+
         // action=abort 放弃指定任务，供基准集/冒烟脚本清掉 NEED_HUMAN 的保留副屏。
         if (intent.getStringExtra("action") == "abort") {
             val taskId = intent.getStringExtra("task_id").orEmpty()
@@ -258,6 +368,12 @@ class DebugPairReceiver : BroadcastReceiver() {
         fun routingShellSession(): com.neptine.mimir.device.selfhost.RoutingShellSession
 
         fun taskLauncher(): com.neptine.mimir.agent.TaskLauncher
+
+        fun memoryDistiller(): com.neptine.mimir.agent.MemoryDistiller
+
+        fun memorySkillRetriever(): com.neptine.mimir.data.memory.MemorySkillRetriever
+
+        fun handoffNotifier(): com.neptine.mimir.service.HandoffNotifier
     }
 
     private companion object {

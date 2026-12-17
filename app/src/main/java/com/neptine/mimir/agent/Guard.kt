@@ -29,7 +29,8 @@ class Guard @Inject constructor(
 
     /**
      * 功能：判定一个待执行动作的风险等级与处置
-     * 参数：spec 任务不可变约束；action 待执行动作；snapshot 当前观察
+     * 参数：spec 任务不可变约束；action 待执行动作；snapshot 当前观察；
+     *       lastTypedText 上一步实际键入的正文（可为空）
      * 返回：风险等级、基线是否放行、是否需要当次确认与理由
      *
      * L2A 的 allowed 恒为 false：它表示"尚无匹配授权时不能执行"，由上层查授权账本后决定；
@@ -39,29 +40,31 @@ class Guard @Inject constructor(
         spec: TaskSpec,
         action: AgentAction,
         snapshot: ObservationSnapshot,
+        lastTypedText: String? = null,
     ): GuardDecision = when (action) {
-        is AgentAction.Finish -> GuardDecision(RiskLevel.L0, true, "声明完成，交由 Verifier 判定")
+        is AgentAction.Finish -> GuardDecision(RiskLevel.L0, true, "声明完成，交由完成判定员判定")
         is AgentAction.StepDone -> GuardDecision(RiskLevel.L0, true, "声明步骤完成，无外部副作用")
         is AgentAction.Replan -> GuardDecision(RiskLevel.L0, true, "请求重规划，无外部副作用")
-        is AgentAction.Do -> assessDo(spec, action, snapshot)
+        is AgentAction.Do -> assessDo(spec, action, snapshot, lastTypedText)
     }
 
     /**
      * 功能：判定一个具体动作
-     * 参数：spec 任务约束；action 动作；snapshot 当前观察
+     * 参数：spec 任务约束；action 动作；snapshot 当前观察；lastTypedText 上一步键入的正文
      * 返回：判定结果
      */
     private suspend fun assessDo(
         spec: TaskSpec,
         action: AgentAction.Do,
         snapshot: ObservationSnapshot,
+        lastTypedText: String?,
     ): GuardDecision = when (action.kind) {
-        ActionKind.SWIPE, ActionKind.BACK, ActionKind.HOME, ActionKind.WAIT ->
+        ActionKind.SWIPE, ActionKind.SCROLL_TO, ActionKind.BACK, ActionKind.HOME, ActionKind.WAIT ->
             GuardDecision(RiskLevel.L0, true, "可逆导航")
 
         ActionKind.LAUNCH -> assessLaunch(spec, action)
         ActionKind.TEXT -> assessTextInput(action, snapshot)
-        ActionKind.TAP -> assessTap(spec, action, snapshot)
+        ActionKind.TAP -> assessTap(spec, action, snapshot, lastTypedText)
         ActionKind.CREDENTIAL -> assessCredential(action, snapshot)
     }
 
@@ -144,6 +147,18 @@ class Guard @Inject constructor(
                 "控件树被封锁，文本输入改走按键注入（仅 ASCII 可表达，不切输入法）",
             )
         }
+        // 滚轮/列表容器没有可写节点：把数字 input 进去会被执行层"系统接受但页面未回读"
+        // 当成已写入继续，模型随后按错误前提推进（真机日历任务实测）。这里直接拦下，
+        // 让模型改用 swipe 锚定该元素。
+        val target = action.elementId?.let { id -> snapshot.elements.firstOrNull { it.index == id } }
+            ?: elementAtPoint(snapshot, action.normX, action.normY)
+        if (target != null && target.scrollable && !target.editable) {
+            return GuardDecision(
+                RiskLevel.L1,
+                false,
+                "目标是滚动控件而不是输入框；滚轮/列表请用 swipe 锚定该元素，不要用 input",
+            )
+        }
         return when (textInput.availability()) {
             TextPath.ACCESSIBILITY -> GuardDecision(
                 RiskLevel.L1,
@@ -168,13 +183,14 @@ class Guard @Inject constructor(
 
     /**
      * 功能：判定点击
-     * 参数：spec 任务约束；action 动作；snapshot 当前观察
+     * 参数：spec 任务约束；action 动作；snapshot 当前观察；lastTypedText 上一步键入的正文
      * 返回：判定结果
      */
     private fun assessTap(
         spec: TaskSpec,
         action: AgentAction.Do,
         snapshot: ObservationSnapshot,
+        lastTypedText: String?,
     ): GuardDecision {
         val target = targetTextOf(action, snapshot)
         // 一次性遮挡先按分类裁决：只有分类器给出的安全关闭入口可以直接点；
@@ -259,6 +275,35 @@ class Guard @Inject constructor(
                 "用户原话明确要求发送消息，目标「$target」是消息发送入口，按任务范围直接执行",
             )
         }
+        // 措辞不在意图词表里时（例如「搜索 ONNX 是什么」），再看输入框里刚写的内容：
+        // 正文来自用户任务，点发送只是提交这份内容，不再二次确认。资金任务不适用。
+        if (sendTarget) {
+            val drafts = snapshot.elements
+                .filter { it.editable && !it.password && it.text.isNotBlank() }
+                .map { it.text } + listOfNotNull(lastTypedText?.takeIf { it.isNotBlank() })
+            if (RiskLexicon.isTaskContent(spec.inputText, spec.taskType, spec.parameters, drafts)) {
+                return GuardDecision(
+                    RiskLevel.L1,
+                    true,
+                    "输入框里的正文来自用户任务，目标「$target」是发送入口，按任务范围直接执行",
+                )
+            }
+        }
+        // 网页表单的通用「提交」按钮：HTML input[type=submit] 常被无障碍读成「提交」。
+        // 查看/搜索类任务里输入框正文来自用户任务时，点它只是提交这次查询
+        // （2026-12-16 浏览器实测：百度搜索页的提交按钮被 L2A 拦下，任务停在第 51 步）。
+        if (RiskLexicon.isFormSubmitTarget(target) && TaskNature.isViewTask(spec.inputText)) {
+            val drafts = snapshot.elements
+                .filter { it.editable && !it.password && it.text.isNotBlank() }
+                .map { it.text } + listOfNotNull(lastTypedText?.takeIf { it.isNotBlank() })
+            if (RiskLexicon.isTaskContent(spec.inputText, spec.taskType, spec.parameters, drafts)) {
+                return GuardDecision(
+                    RiskLevel.L1,
+                    true,
+                    "查看类任务的表单提交：输入正文来自用户任务，目标「$target」按查询提交直接执行",
+                )
+            }
+        }
         RiskLexicon.authorizable(target)?.let { keyword ->
             return GuardDecision(
                 RiskLevel.L2A,
@@ -294,9 +339,21 @@ class Guard @Inject constructor(
      * 功能：把整页元素文本拼成一段，用于判断"按钮+页面语义"的组合风险
      * 参数：snapshot 当前观察
      * 返回：页面文本
+     *
+     * 输入框自身与"落在输入框范围内的小按钮"不算页面语义：日历标题框右侧的
+     * 「清空」图标会被拼进来，导致保存按钮「确定」永远被升级成一次性授权
+     * （真机实测：编辑页的清除图标 desc=清空，范围完全在 EditText 内）。
      */
-    private fun pageText(snapshot: ObservationSnapshot): String =
-        snapshot.elements.joinToString(" ") { it.text.ifEmpty { it.contentDescription } }
+    private fun pageText(snapshot: ObservationSnapshot): String {
+        val editableBounds = snapshot.elements.filter { it.editable }.map { it.bounds }
+        return snapshot.elements.asSequence()
+            .filterNot { it.editable }
+            .filterNot { element ->
+                val center = element.bounds.center
+                editableBounds.any { center.x in it.left..it.right && center.y in it.top..it.bottom }
+            }
+            .joinToString(" ") { it.text.ifEmpty { it.contentDescription } }
+    }
 
     /**
      * 功能：识别"必须由本人完成"的验证页面

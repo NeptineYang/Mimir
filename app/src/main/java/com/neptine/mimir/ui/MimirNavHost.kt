@@ -30,6 +30,7 @@ import com.neptine.mimir.ui.screen.AuditScreen
 import com.neptine.mimir.ui.screen.AuditTaskScreen
 import com.neptine.mimir.ui.screen.CredentialScreen
 import com.neptine.mimir.ui.screen.MemoryScreen
+import com.neptine.mimir.ui.screen.PairingGuideScreen
 import com.neptine.mimir.ui.screen.ScheduledTaskScreen
 import com.neptine.mimir.ui.screen.SettingsScreen
 import com.neptine.mimir.ui.screen.TakeoverScreen
@@ -47,6 +48,9 @@ const val ROUTE_HISTORY = "history"
 
 /** 配置页：权限、模型与设备能力。 */
 const val ROUTE_SETTINGS = "settings"
+
+/** 配对引导页：特权服务的配对分步说明、系统跳转与手动启动。 */
+const val ROUTE_PAIRING = "pairing"
 
 /** 记忆页：配方与策略的白盒编辑，侧边栏一级模块。 */
 const val ROUTE_MEMORY = "memory"
@@ -129,6 +133,7 @@ fun MimirNavHost(
                 TaskScreen(
                     onOpenTakeover = { taskId -> navController.navigate(routeTakeover(taskId)) },
                     onOpenSettings = { navController.navigateToTab(MimirTab.SETTINGS) },
+                    onOpenPairingGuide = { navController.navigate(ROUTE_PAIRING) { launchSingleTop = true } },
                 )
             }
         }
@@ -171,7 +176,14 @@ fun MimirNavHost(
             }
         }
         composable(ROUTE_SETTINGS) {
-            PageSurface { SettingsScreen() }
+            PageSurface {
+                SettingsScreen(
+                    onOpenPairingGuide = { navController.navigate(ROUTE_PAIRING) { launchSingleTop = true } },
+                )
+            }
+        }
+        composable(ROUTE_PAIRING) {
+            PageSurface { PairingGuideScreen(onBack = { navController.popBackStack() }) }
         }
         composable(ROUTE_MEMORY) {
             PageSurface { MemoryScreen() }
@@ -236,13 +248,14 @@ private fun eventIdArgument() = navArgument(ARG_EVENT_ID) {
 /**
  * 功能：判断路由是否为二级页
  * 参数：route 导航目的地注册路由或已匹配路由
- * 返回：审计事件详情或按任务回放为 true
+ * 返回：审计事件详情、按任务回放或配对引导页为 true
  *
  * 同时兼容注册模式串（audit/task?taskId={taskId}）与实际路由串（audit/task）。
  */
 private fun String?.isSubPageRoute(): Boolean =
     this == ROUTE_AUDIT_EVENT ||
         this == ROUTE_AUDIT_TASK ||
+        this == ROUTE_PAIRING ||
         this?.startsWith("audit/event/") == true ||
         this?.startsWith("audit/task") == true
 

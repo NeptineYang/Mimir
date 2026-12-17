@@ -70,6 +70,9 @@ class VoiceInputController internal constructor(
     /** 识别中间结果，用于边说边回显。 */
     internal var onPartial: (String) -> Unit = {}
 
+    /** 状态或提示变化时的回调（主线程）；供悬浮球等非 Compose 调用方监听。 */
+    internal var onState: (VoiceStatus, String?) -> Unit = { _, _ -> }
+
     private val main = Handler(Looper.getMainLooper())
 
     /** 为 false 时收音循环退出；跨线程读写。 */
@@ -110,16 +113,17 @@ class VoiceInputController internal constructor(
     fun start() {
         // 上一轮还在收尾解码时不开新的：两路 AudioRecord 会互相抢麦
         if (capturing || worker?.isAlive == true) return
-        message = null
         if (!hasPermission()) {
-            status = VoiceStatus.DENIED
-            message = "需要麦克风权限才能语音输入".tStatic()
+            publish(VoiceStatus.DENIED, "需要麦克风权限才能语音输入".tStatic())
             return
         }
         discard = false
         startedAt = SystemClock.elapsedRealtime()
         capturing = true
-        status = if (OfflineAsrEngine.isLoaded()) VoiceStatus.LISTENING else VoiceStatus.PREPARING
+        publish(
+            if (OfflineAsrEngine.isLoaded()) VoiceStatus.LISTENING else VoiceStatus.PREPARING,
+            null,
+        )
         worker = Thread({ capture() }, "mimir-voice").also { it.start() }
     }
 
@@ -135,9 +139,9 @@ class VoiceInputController internal constructor(
         if (!capturing) return
         if (SystemClock.elapsedRealtime() - startedAt < MIN_PRESS_MS) {
             discard = true
-            post { message = "按住说话，松开结束".tStatic() }
+            post { publish(status, "按住说话，松开结束".tStatic()) }
         } else if (!discard) {
-            post { status = VoiceStatus.RECOGNIZING }
+            post { publish(VoiceStatus.RECOGNIZING, message) }
         }
         capturing = false
     }
@@ -152,7 +156,7 @@ class VoiceInputController internal constructor(
     fun release() {
         discard = true
         capturing = false
-        post { status = VoiceStatus.IDLE }
+        post { publish(VoiceStatus.IDLE, null) }
     }
 
     /**
@@ -183,8 +187,10 @@ class VoiceInputController internal constructor(
         // 冷启动只能先等模型；热启动（页面出现时已预热）这里直接返回
         if (!OfflineAsrEngine.isLoaded() && OfflineAsrEngine.ensureLoaded(context) == null) {
             post {
-                status = VoiceStatus.UNAVAILABLE
-                message = "语音模型加载失败：%1\$s".tStatic(OfflineAsrEngine.lastError ?: "未知原因".tStatic())
+                publish(
+                    VoiceStatus.UNAVAILABLE,
+                    "语音模型加载失败：%1\$s".tStatic(OfflineAsrEngine.lastError ?: "未知原因".tStatic()),
+                )
             }
             capturing = false
             return
@@ -192,23 +198,17 @@ class VoiceInputController internal constructor(
         // 先把麦克风开起来再建识别流：录音晚 100 ms，开口第一个字就没了
         val record = openRecorder()
         if (record == null) {
-            post {
-                status = VoiceStatus.IDLE
-                message = "无法打开麦克风".tStatic()
-            }
+            post { publish(VoiceStatus.IDLE, "无法打开麦克风".tStatic()) }
             capturing = false
             return
         }
         record.startRecording()
-        post { if (capturing) status = VoiceStatus.LISTENING }
+        post { if (capturing) publish(VoiceStatus.LISTENING, null) }
         // 等待模型期间用户可能已经松手：说明清楚，不装作"没听清"
         if (!capturing) {
             runCatching { record.stop() }
             record.release()
-            post {
-                status = VoiceStatus.IDLE
-                message = "模型已加载，请再按一次".tStatic()
-            }
+            post { publish(VoiceStatus.IDLE, "模型已加载，请再按一次".tStatic()) }
             return
         }
         val engine = OfflineAsrEngine.ensureLoaded(context)
@@ -216,10 +216,7 @@ class VoiceInputController internal constructor(
         if (engine == null || stream == null) {
             runCatching { record.stop() }
             record.release()
-            post {
-                status = VoiceStatus.UNAVAILABLE
-                message = "语音模型不可用".tStatic()
-            }
+            post { publish(VoiceStatus.UNAVAILABLE, "语音模型不可用".tStatic()) }
             capturing = false
             return
         }
@@ -227,14 +224,14 @@ class VoiceInputController internal constructor(
             pump(engine, record, stream)
             deliver(finish(engine, stream))
         } catch (t: Throwable) {
-            post { message = "录音失败：%1\$s".tStatic(t.message ?: t.javaClass.simpleName) }
+            post { publish(VoiceStatus.IDLE, "录音失败：%1\$s".tStatic(t.message ?: t.javaClass.simpleName)) }
         } finally {
             runCatching { record.stop() }
             record.release()
             stream.release()
             capturing = false
             discard = false
-            post { status = VoiceStatus.IDLE }
+            post { publish(VoiceStatus.IDLE, message) }
         }
     }
 
@@ -266,7 +263,7 @@ class VoiceInputController internal constructor(
             }
         }
         if (SystemClock.elapsedRealtime() - startedAt >= MAX_PRESS_MS) {
-            post { message = "已到 %1\$d 秒上限，自动结束".tStatic(MAX_PRESS_MS / 1000) }
+            post { publish(status, "已到 %1\$d 秒上限，自动结束".tStatic(MAX_PRESS_MS / 1000)) }
         }
         // 松手时音频缓冲里往往还剩最后几十毫秒：不喂进去，句尾那个字就被吞掉
         drain(engine, record, stream)
@@ -348,7 +345,7 @@ class VoiceInputController internal constructor(
     private fun deliver(text: String) {
         if (discard) return
         if (text.isEmpty()) {
-            post { message = "没有听清，请再说一次".tStatic() }
+            post { publish(status, "没有听清，请再说一次".tStatic()) }
             return
         }
         post { onText(text) }
@@ -391,6 +388,17 @@ class VoiceInputController internal constructor(
         val out = FloatArray(count)
         for (i in 0 until count) out[i] = buffer[i] / 32768f
         return out
+    }
+
+    /**
+     * 功能：更新状态与提示并通知外部监听者（必须在主线程调用）
+     * 参数：newStatus 新状态；newMessage 新提示（null 表示无提示）
+     * 返回：无
+     */
+    private fun publish(newStatus: VoiceStatus, newMessage: String?) {
+        status = newStatus
+        message = newMessage
+        onState(newStatus, newMessage)
     }
 
     /**

@@ -7,17 +7,27 @@ package com.neptine.mimir.core.contract
 /**
  * 建屏参数。
  *
- * 默认 720×1600 @ 293dpi：与 1080×2400 @ 440dpi 在 dp 尺寸上近似等效，
- * 但单帧体积从 9.9MB 降到 4.4MB，取帧与跨进程传输耗时约减半（§2.2.1）。
+ * **默认值只作兜底**：运行期由 `MainDisplaySpecProvider` 读取主屏真实像素与密度后覆盖。
+ * 曾经写死 1080×2400@440，但模拟器主屏是 420dpi、用户改过「显示大小」的手机也不是 440；
+ * App 记住副屏参数后，交接或再次打开会出现字号/间距不一致（强停 App 才恢复）。
+ *
+ * 早期用 720×1600 @ 293dpi 换取单帧体积与取帧耗时减半，但两者只有 **dp** 等效；
+ * 美团这类 MRN/H5 页面按 CSS 视口宽度布局，720px 比 1080px 窄三分之一，
+ * 同一套页面在副屏上元素明显放大、卡片拥挤（真机实测）。
+ * 现在改为与主屏同尺寸，让 H5 与原生控件都按同一视口渲染。
+ *
+ * 代价是原生帧体积随主屏分辨率增长、取帧相应变慢；送模型的图像仍固定缩放到
+ * 360×800 / 540×1200（[com.neptine.mimir.observation.ScreenshotQuality]），
+ * 视觉 token 不随副屏尺寸增长。
  *
  * @property width 宽（像素）
  * @property height 高（像素）
  * @property dpi 密度
  */
 data class DisplaySpec(
-    val width: Int = 720,
-    val height: Int = 1600,
-    val dpi: Int = 293,
+    val width: Int = 1080,
+    val height: Int = 2400,
+    val dpi: Int = 440,
 )
 
 /**

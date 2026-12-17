@@ -43,6 +43,7 @@ import com.neptine.mimir.ui.theme.MimirRadius
 import com.neptine.mimir.ui.theme.MimirSpacing
 import com.neptine.mimir.ui.viewmodel.AuditEventsViewModel
 import com.neptine.mimir.ui.viewmodel.AuditFilter
+import com.neptine.mimir.ui.viewmodel.AuditOutcomeRules
 import com.neptine.mimir.ui.viewmodel.formatTime
 import com.neptine.mimir.ui.viewmodel.parseRiskLevel
 import java.time.Instant
@@ -291,11 +292,14 @@ private fun AuditEventListRow(
  * 功能：把事件映射为形状图形
  * 参数：event 事件投影
  * 返回：形状；阻断红方块 / 确认菱形 / 失败红叉
+ *
+ * 失败只看 [AuditOutcomeRules.FAILURES]：旧实现用 `outcome != "SUCCESS"`，而 Agent
+ * 从不写 SUCCESS，结果每一行都画成红叉（真机审计页"全失败"实测）。
  */
 private fun eventShape(event: AuditEventRow): StatusShape = when {
     isBlocked(event) -> StatusShape.BlockedSquare
     isAwaitingConfirm(event) -> StatusShape.ConfirmDiamond
-    event.outcome != null && event.outcome != "SUCCESS" -> StatusShape.FailedCross
+    AuditOutcomeRules.isFailure(event.outcome) -> StatusShape.FailedCross
     else -> StatusShape.ConfirmDiamond
 }
 
@@ -316,13 +320,14 @@ private fun isAwaitingConfirm(event: AuditEventRow): Boolean =
 /**
  * 功能：事件处置短标签
  * 参数：event 事件投影
- * 返回：已阻断 / 需确认 / 失败 / 已确认
+ * 返回：已阻断 / 需确认 / 已交接 / 失败 / 已确认
  */
 @Composable
 private fun eventLabel(event: AuditEventRow): String = when {
     isBlocked(event) -> "已阻断".t()
     isAwaitingConfirm(event) -> "需确认".t()
-    event.outcome != null && event.outcome != "SUCCESS" -> "失败".t()
+    AuditOutcomeRules.isHandover(event.outcome) -> "已交接".t()
+    AuditOutcomeRules.isFailure(event.outcome) -> "失败".t()
     else -> "已确认".t()
 }
 
@@ -335,6 +340,7 @@ private fun eventLabel(event: AuditEventRow): String = when {
 private fun dispositionText(event: AuditEventRow): String = when {
     isBlocked(event) -> "已阻断，交给本人".t()
     isAwaitingConfirm(event) -> "等待确认".t()
-    event.outcome != null && event.outcome != "SUCCESS" -> "失败 · %1\$s".t(event.outcome)
+    AuditOutcomeRules.isHandover(event.outcome) -> "已交接，交给本人继续".t()
+    AuditOutcomeRules.isFailure(event.outcome) -> "失败 · %1\$s".t(event.outcome.orEmpty())
     else -> "已确认".t()
 }

@@ -18,8 +18,23 @@ class AdbController(context: Context, private val keyStore: AdbKeyStore) {
 
     private val appContext = context.applicationContext
 
-    /** adb 客户端密钥：首次使用时生成，之后从 [keyStore] 解密复用。 */
-    private val key: AdbKey by lazy { AdbKey(keyStore, KEY_NAME) }
+    /**
+     * adb 客户端密钥：首次使用时生成，之后从 [keyStore] 解密复用。
+     *
+     * 不能写成 `by lazy`：清掉旧密钥后必须能重新生成一份并覆盖存储，
+     * 否则清完还会拿内存里的旧密钥去配对，存储里却没有它。
+     */
+    @Volatile
+    private var cachedKey: AdbKey? = null
+
+    /**
+     * 功能：取 adb 客户端密钥
+     * 参数：无
+     * 返回：AdbKey 实例；存储里没有密钥时生成一份并加密写回
+     */
+    private fun key(): AdbKey = cachedKey ?: synchronized(this) {
+        cachedKey ?: AdbKey(keyStore, KEY_NAME).also { cachedKey = it }
+    }
 
     /**
      * 功能：判断本机是否已有可用的 adb 密钥（即曾经配对成功）
@@ -33,7 +48,10 @@ class AdbController(context: Context, private val keyStore: AdbKeyStore) {
      * 参数：无
      * 返回：无
      */
-    fun clearKey() = keyStore.clear()
+    fun clearKey() {
+        keyStore.clear()
+        cachedKey = null
+    }
 
     /**
      * 功能：用 mDNS 发现 adbd 的端口
@@ -63,7 +81,7 @@ class AdbController(context: Context, private val keyStore: AdbKeyStore) {
      * 这是"重启后只需打开无线调试、不必重新配对"的前提。
      */
     fun pair(port: Int, pairingCode: String, timeoutMs: Int): Result<Unit> = runCatching {
-        AdbPairingClient(HOST, port, pairingCode, key, timeoutMs).use { client ->
+        AdbPairingClient(HOST, port, pairingCode, key(), timeoutMs).use { client ->
             if (!client.start()) error("配对握手未完成")
         }
     }
@@ -75,7 +93,7 @@ class AdbController(context: Context, private val keyStore: AdbKeyStore) {
      */
     fun shell(port: Int, command: String, timeoutMs: Int): Result<String> = runCatching {
         val output = StringBuilder()
-        AdbClient(HOST, port, key, timeoutMs).use { client ->
+        AdbClient(HOST, port, key(), timeoutMs).use { client ->
             client.connect()
             client.shellCommand(command) { bytes -> output.append(String(bytes)) }
         }

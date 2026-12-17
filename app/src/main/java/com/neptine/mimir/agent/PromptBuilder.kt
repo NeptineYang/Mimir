@@ -59,6 +59,9 @@ class PromptBuilder @Inject constructor() {
         val spec = request.spec
         appendLine("[任务]")
         appendLine("用户原话：${spec.inputText}")
+        // 相对日期必须给具体换算依据：模型知道"明天"却不知道今天几号时，
+        // 会保留选择器默认的当天日期（真机日历任务实测）。
+        appendLine("当前日期：${todayLabel()}；今天/明天/后天按此换算。")
         if (spec.taskType.isNotEmpty()) appendLine("任务类型：${spec.taskType}")
         if (spec.packageName.isNotEmpty()) appendLine("目标应用：${spec.packageName}")
         if (spec.parameters.isNotEmpty()) {
@@ -76,6 +79,20 @@ class PromptBuilder @Inject constructor() {
         }
         appendLine()
     }
+
+    /**
+     * 功能：取当天日期与星期，供相对日期换算
+     * 参数：无
+     * 返回：形如 `2026-12-10（周四）`
+     */
+    private fun todayLabel(): String {
+        val today = java.time.LocalDate.now()
+        val week = WEEKDAYS[today.dayOfWeek.value - 1]
+        return "$today（$week）"
+    }
+
+    /** 周一至周日的中文标签，按 DayOfWeek.value 索引。 */
+    private val WEEKDAYS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
     /**
      * 功能：渲染当前计划步骤段
@@ -150,33 +167,19 @@ class PromptBuilder @Inject constructor() {
      * 格式按 §2.5.6 固定：标题 + 步骤路径 + 成功次数 + 验证日期，并明确写"必须与当前界面核对"。
      * 那句话不是客套：真实失败模式就是模型看到记忆里写着"立即领取"，去点了文案相同的广告位。
      */
+    /**
+     * 功能：渲染"过往经验"段
+     * 参数：request 单步请求
+     * 返回：无
+     *
+     * 记忆 v2 只注入一份自然语言经验（按功能域选），由本地检索器拼好放进 skillText。
+     * 措辞固定为"仅供参考、必须核对"：真实失败模式是模型看到经验里写着"立即领取"，
+     * 就去点了文案相同的广告位。
+     */
     private fun StringBuilder.appendMemories(request: ExecutorRequest) {
-        if (request.memories.isEmpty()) return
+        if (request.skillText.isBlank()) return
         appendLine("[已知操作经验]（仅供参考，必须与当前界面核对）")
-        request.memories.forEach { hit ->
-            val procedure = hit.procedure
-            // 按页面分组展示：模型需要的是"在哪一页点什么"，平铺的动作序列会把
-            // 跨页动作混成一条路径，到了多页流程里反而误导。
-            val path = procedure.pages.joinToString(" → ") { page ->
-                val actions = page.actions
-                    .mapNotNull { it.anchor?.text ?: it.anchor?.contentDescription }
-                    .filter { it.isNotEmpty() }
-                    .take(MAX_ACTIONS_PER_PAGE_IN_PROMPT)
-                    .joinToString("/")
-                if (actions.isEmpty()) page.title else "${page.title}: $actions"
-            }
-            val attempts = procedure.successCount + procedure.failCount
-            val stat = if (attempts == 0) {
-                "尚未验证"
-            } else {
-                "成功 ${procedure.successCount}/$attempts，${verifyDate(procedure.lastVerifiedAt)} 验证"
-            }
-            val body = buildList {
-                if (path.isNotEmpty()) add(path)
-                add(stat)
-            }.joinToString("，")
-            appendLine("- ${procedure.title}：$body")
-        }
+        appendLine(request.skillText)
         appendLine()
     }
 
@@ -295,6 +298,8 @@ class PromptBuilder @Inject constructor() {
             if (element.clickable) add("可点击")
             if (element.editable) add("可输入")
             if (element.password) add("密码框")
+            // 滚轮/列表必须标出来：否则模型只会尝试点击或输入，改不动值
+            if (element.scrollable) add("可滚动")
             // OCR 元素没有真实控件，但文字位置本身就是可点目标；标出来免得模型去猜坐标
             if (simpleClass == OCR_SIMPLE_CLASS) add("可点(OCR)")
         }.joinToString("/")
@@ -327,7 +332,7 @@ private const val MAX_ACTIONS_PER_PAGE_IN_PROMPT = 4
 /** 这些结果的原因对下一步有指导意义，历史里要带回给模型。 */
 private val REASONED_OUTCOMES = setOf(
     "STEP_REJECTED", "INVALID_TARGET", "BLIND_TAP", "BLOCKED", "DUPLICATE_TEXT",
-    "STEP_DONE_WEAK_REJECTED",
+    "STEP_DONE_WEAK_REJECTED", "FINISH_REJECTED",
 )
 
 /** 历史里回显失败原因的长度上限，避免把证据长句整段塞回 prompt。 */
@@ -384,7 +389,8 @@ private val SYSTEM_PROMPT = """
 tap: {"action":"tap","element":N} 或 {"action":"tap","point":{"x":0-1000,"y":0-1000}}
 input: {"action":"input","element":N,"text":"..."} 或 {"action":"input","point":{"x":0-1000,"y":0-1000},"text":"..."}
 credential: {"action":"credential","element":N,"credential":"cred-..."}
-swipe: {"action":"swipe","direction":"up|down|left|right","distance":10-90}
+swipe: {"action":"swipe","direction":"up|down|left|right","distance":10-90,"element":N,"duration":100-2000,"repeat":1-6}
+scroll_to: {"action":"scroll_to","element":N,"value":"00"}
 back: {"action":"back"}
 home: {"action":"home"}
 launch: {"action":"launch","package":"..."}
@@ -405,4 +411,6 @@ finish: {"action":"finish","summary":"..."}
 9. 只有入口不存在、商品缺货、页面与计划前提不符等前提失效才 replan；不要用它绕过确认或在同一步反复请求。
 10. credential 只能用「可用凭据」段的编号，目标必须是普通登录密码框；支付密码、短信验证码、银行卡、人脸/指纹等身份验证一律不用 credential，改交人工。
 11. 备注/口味/忌口弹窗有现成标签（少放辣、不吃辣、不吃香菜等）时优先点语义匹配的标签；没有标签再 input。自绘备注框读不回正文时不要反复重试同一句。
+12. 滚轮/列表用 swipe：优先 "element":N 锚定可滚动元素（元素表带「可滚动」），distance 按元素范围折算；也可用 "point" 指定起点。数值滚轮（时/分/秒，如「01时」「30分」）直接用 scroll_to 给目标数值，例 {"action":"scroll_to","element":8,"value":"00"}，本地会连续甩动并回读到位；大跨度 swipe 可加 "repeat":1-6 连续甩动。滚轮自带文本可能滞后，以弹窗顶部的日期/时间摘要为准。tap 和 input 都改不了滚轮值，不要对滚轮用。
+13. 日期/时间弹窗里每次调整后都要核对顶部摘要：日期与时分必须等于任务要求（今天/明天/具体日期）。日期滚轮不支持 scroll_to，用 swipe 锚定日期滚轮（distance 40-60、duration 600-800，一次走 1-2 天；10-20/300 太小不会动），按摘要微调；摘要对了再点确定。
 """.trimIndent()

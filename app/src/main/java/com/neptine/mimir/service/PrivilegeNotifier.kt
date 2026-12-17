@@ -1,6 +1,5 @@
 package com.neptine.mimir.service
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -12,12 +11,7 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import com.neptine.mimir.MainActivity
 import com.neptine.mimir.ui.i18n.tStatic
-
-/** 特权服务通知渠道：配对码在这个渠道里输入。 */
-const val PRIVILEGE_CHANNEL_ID = "mimir_privilege_v1"
-
-/** 特权服务提醒渠道：无线调试被系统关闭时用，和配对输入分开。 */
-const val PRIVILEGE_ALERT_CHANNEL_ID = "mimir_privilege_alert_v1"
+import com.neptine.mimir.ui.permission.developerOptionsIntent
 
 /** 通知里回复配对码的 RemoteInput 键。 */
 const val PRIVILEGE_REPLY_KEY = "privilege_pairing_code"
@@ -28,6 +22,8 @@ const val PRIVILEGE_REPLY_KEY = "privilege_pairing_code"
  * 为什么用通知而不是应用内对话框：HyperOS 在设置失去前台的瞬间就销毁
  * 「使用配对码配对设备」对话框，配对端口随之关闭；下拉通知栏不会。
  * 所以配对码必须在通知栏里输入——全程系统设置保持前台。
+ *
+ * 通知渠道与任务交接、结果共用统一的「任务通知」，不再单独占一个类别。
  */
 class PrivilegeNotifier(private val context: Context) {
 
@@ -40,8 +36,11 @@ class PrivilegeNotifier(private val context: Context) {
      * 返回：无
      */
     fun prompt() {
-        ensureChannel()
-        manager.notify(NOTIFICATION_ID, build(title = "输入配对码".tStatic(), text = PROMPT_TEXT.tStatic()))
+        ensureNoticeChannel(context)
+        manager.notify(
+            NOTIFICATION_ID,
+            build(title = "输入配对码".tStatic(), text = PROMPT_TEXT.tStatic(), pending = settingsPendingIntent()),
+        )
     }
 
     /**
@@ -50,7 +49,10 @@ class PrivilegeNotifier(private val context: Context) {
      * 返回：无
      */
     fun progress() {
-        manager.notify(NOTIFICATION_ID, build(title = "正在配对…".tStatic(), text = PROGRESS_TEXT.tStatic()))
+        manager.notify(
+            NOTIFICATION_ID,
+            build(title = "正在配对…".tStatic(), text = PROGRESS_TEXT.tStatic(), pending = settingsPendingIntent()),
+        )
     }
 
     /**
@@ -61,7 +63,7 @@ class PrivilegeNotifier(private val context: Context) {
     fun finish(error: String?) {
         val title = if (error == null) "配对成功".tStatic() else "配对失败".tStatic()
         val text = error ?: "以后打开 Mimir 会自动连接，不需要再输配对码。".tStatic()
-        manager.notify(NOTIFICATION_ID, build(title = title, text = text))
+        manager.notify(NOTIFICATION_ID, build(title = title, text = text, pending = appPendingIntent()))
     }
 
     /**
@@ -81,7 +83,7 @@ class PrivilegeNotifier(private val context: Context) {
      */
     fun wirelessOff() {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-        ensureAlertChannel()
+        ensureNoticeChannel(context)
         val text = "系统在 Wi-Fi 断开或重启后会关闭无线调试；点此打开 Mimir，按提示打开后会自动启动。".tStatic()
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -91,7 +93,7 @@ class PrivilegeNotifier(private val context: Context) {
         )
         manager.notify(
             ALERT_NOTIFICATION_ID,
-            NotificationCompat.Builder(context, PRIVILEGE_ALERT_CHANNEL_ID)
+            NotificationCompat.Builder(context, NOTICE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("特权服务需要重新打开无线调试".tStatic())
                 .setContentText(text)
@@ -113,11 +115,11 @@ class PrivilegeNotifier(private val context: Context) {
     fun cancelWirelessOff() = manager.cancel(ALERT_NOTIFICATION_ID)
 
     /**
-     * 功能：组装通知（含回复动作与点击打开应用）
-     * 参数：title 标题；text 正文
+     * 功能：组装通知（含回复动作；点正文的行为由调用方决定）
+     * 参数：title 标题；text 正文；pending 点正文时的跳转
      * 返回：通知对象
      */
-    private fun build(title: String, text: String): android.app.Notification {
+    private fun build(title: String, text: String, pending: PendingIntent): android.app.Notification {
         val replyIntent = Intent(context, PairingReplyReceiver::class.java)
             .setAction(PairingReplyReceiver.ACTION_REPLY)
 
@@ -146,18 +148,11 @@ class PrivilegeNotifier(private val context: Context) {
             .setAllowGeneratedReplies(true)
             .build()
 
-        val contentIntent = PendingIntent.getActivity(
-            context,
-            1,
-            Intent(context, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
-        return NotificationCompat.Builder(context, PRIVILEGE_CHANNEL_ID)
+        return NotificationCompat.Builder(context, NOTICE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(title)
             .setContentText(text)
-            .setContentIntent(contentIntent)
+            .setContentIntent(pending)
             // MIUI 只在"非常驻 + 消息类"的通知上渲染内联回复框，两者缺一都不会出现输入入口。
             .setOngoing(false)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -175,42 +170,39 @@ class PrivilegeNotifier(private val context: Context) {
     }
 
     /**
-     * 功能：建立通知渠道（已存在则不动）
+     * 功能：取"回到 Mimir"的点击意图
      * 参数：无
-     * 返回：无
-     *
-     * 渠道重要性创建后归 ROM 管，代码只能给初值；HIGH 是为了让输入框能直接展开。
+     * 返回：打开主界面的 PendingIntent
      */
-    private fun ensureChannel() {
-        val channel = NotificationChannel(
-            PRIVILEGE_CHANNEL_ID,
-            "特权服务".tStatic(),
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "配对无线调试时在这里输入 6 位配对码。".tStatic()
-        }
-        manager.createNotificationChannel(channel)
-    }
+    private fun appPendingIntent(): PendingIntent = PendingIntent.getActivity(
+        context,
+        REQUEST_OPEN_APP,
+        Intent(context, MainActivity::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     /**
-     * 功能：建立无线调试提醒渠道（已存在则不动）
+     * 功能：取"去系统开发者选项"的点击意图
      * 参数：无
-     * 返回：无
+     * 返回：打开开发者选项并高亮「无线调试」的 PendingIntent
+     *
+     * 配对还没完成时，点通知正文不能回到 Mimir：应用一回到前台，系统的取码对话框
+     * 随之关闭，配对码立即失效。送到开发者选项的「无线调试」条目，用户可以马上重新取码。
      */
-    private fun ensureAlertChannel() {
-        val channel = NotificationChannel(
-            PRIVILEGE_ALERT_CHANNEL_ID,
-            "特权服务提醒".tStatic(),
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = "无线调试被系统关闭时提醒你重新打开。".tStatic()
-        }
-        manager.createNotificationChannel(channel)
-    }
+    private fun settingsPendingIntent(): PendingIntent = PendingIntent.getActivity(
+        context,
+        REQUEST_OPEN_SETTINGS,
+        developerOptionsIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     private companion object {
         const val NOTIFICATION_ID = 4_002
         const val ALERT_NOTIFICATION_ID = 4_003
+
+        /** 点通知正文回到 Mimir 的请求码；与跳系统设置的那个分开，两个意图才能并存。 */
+        const val REQUEST_OPEN_APP = 1
+        const val REQUEST_OPEN_SETTINGS = 3
 
         const val PROMPT_TEXT = "在系统「使用配对码配对设备」里读出 6 位数字，在下面回复即可。不用切回 Mimir。"
         const val PROGRESS_TEXT = "正在发现配对端口并握手，请稍候。"

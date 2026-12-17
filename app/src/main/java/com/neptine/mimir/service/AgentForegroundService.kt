@@ -9,7 +9,6 @@ import android.content.Intent
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.neptine.mimir.R
-import com.neptine.mimir.agent.MemoryReverifier
 import com.neptine.mimir.agent.Orchestrator
 import com.neptine.mimir.agent.TaskRecovery
 import com.neptine.mimir.data.db.dao.TaskDao
@@ -46,9 +45,6 @@ class AgentForegroundService : Service() {
 
     @Inject
     lateinit var activeDisplay: ActiveDisplayRegistry
-
-    @Inject
-    lateinit var memoryReverifier: MemoryReverifier
 
     @Inject
     lateinit var scheduledTaskRunner: ScheduledTaskRunner
@@ -89,16 +85,6 @@ class AgentForegroundService : Service() {
             val scheduledId = intent?.getStringExtra(EXTRA_SCHEDULED_ID)
             scope.launch {
                 scheduledId?.let { runCatching { scheduledTaskRunner.run(it) } }
-                stopSelfResult(startId)
-            }
-            return START_STICKY
-        }
-        if (action == ACTION_REVERIFY_MEMORY) {
-            // 重验不排任务队列：队列锁会被整轮任务占住，排在后面要等十几分钟才有结果。
-            // 它自带"副屏被占用就拒绝"的判断，与队列走同一条单屏约束。
-            val procedureId = intent?.getStringExtra(EXTRA_PROCEDURE_ID)
-            scope.launch {
-                procedureId?.let { runCatching { memoryReverifier.verify(it) } }
                 stopSelfResult(startId)
             }
             return START_STICKY
@@ -314,14 +300,8 @@ class AgentForegroundService : Service() {
         /** 打开任务结果页（结果通知点击）：把完成时搬到主屏后台的系统任务带到前台。 */
         private const val ACTION_OPEN_RESULT = "com.neptine.mimir.action.OPEN_RESULT"
 
-        /** 立即重验一条配方：在私有副屏上只读核对，不动配方内容。 */
-        private const val ACTION_REVERIFY_MEMORY = "com.neptine.mimir.action.REVERIFY_MEMORY"
-
         /** 附加的任务标识。 */
         private const val EXTRA_TASK_ID = "task_id"
-
-        /** 附加的配方标识。 */
-        private const val EXTRA_PROCEDURE_ID = "procedure_id"
 
         /** 定时任务标识。 */
         private const val EXTRA_SCHEDULED_ID = "scheduledTaskId"
@@ -354,16 +334,6 @@ class AgentForegroundService : Service() {
         fun abort(context: Context, taskId: String) = launch(context, ACTION_ABORT, taskId)
 
         /**
-         * 功能：请求立即重验一条配方
-         * 参数：context 任意上下文；procedureId 配方标识
-         * 返回：无
-         *
-         * 必须在用户可见的前台场景调用（记忆页按钮），与任务发送同一条启动约束。
-         */
-        fun reverifyMemory(context: Context, procedureId: String) =
-            launch(context, ACTION_REVERIFY_MEMORY, null, procedureId)
-
-        /**
          * 功能：执行一条到点的定时任务
          * 参数：context 任意上下文；scheduledId 定时任务标识
          * 返回：无
@@ -376,7 +346,7 @@ class AgentForegroundService : Service() {
         /**
          * 功能：投递一次服务启动
          * 参数：context 任意上下文；action 请求动作；taskId 目标任务标识；
-         *       procedureId 目标配方标识（仅重验使用）
+         *       scheduledId 定时任务标识
          * 返回：无
          *
          * 系统拒绝后台启动前台服务时这里会失败，但任务行仍停在 NEED_HUMAN，
@@ -386,13 +356,11 @@ class AgentForegroundService : Service() {
             context: Context,
             action: String,
             taskId: String?,
-            procedureId: String? = null,
             scheduledId: String? = null,
         ) {
             val intent = Intent(context, AgentForegroundService::class.java)
                 .setAction(action)
                 .putExtra(EXTRA_TASK_ID, taskId)
-                .putExtra(EXTRA_PROCEDURE_ID, procedureId)
                 .putExtra(EXTRA_SCHEDULED_ID, scheduledId)
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure {

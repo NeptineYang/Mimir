@@ -33,7 +33,7 @@ enum class AuditFilter(val mode: Int) {
     /** 仅需要人确认（CONFIRM）。 */
     CONFIRM(2),
 
-    /** 仅动作结果非 SUCCESS 的事件。 */
+    /** 仅动作结果属于失败清单的事件（清单见 [AuditOutcomeRules]）。 */
     FAILED(3),
 }
 
@@ -79,8 +79,8 @@ class AuditEventsViewModel @Inject constructor(
      * 窗口起点在 VM 创建时取一次：页面会话内"近 7 天"口径稳定，不随重组漂移。
      */
     val weekSummary: StateFlow<Pair<Int, Int>?> = combine(
-        auditDao.countRiskEventsSince(1, weekStart()),
-        auditDao.countRiskEventsSince(2, weekStart()),
+        auditDao.countRiskEventsSince(1, AuditOutcomeRules.FAILURES, weekStart()),
+        auditDao.countRiskEventsSince(2, AuditOutcomeRules.FAILURES, weekStart()),
     ) { blocked, confirm -> blocked to confirm }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -91,8 +91,13 @@ class AuditEventsViewModel @Inject constructor(
     }
         .flatMapLatest { (current, index) ->
             combine(
-                auditDao.countRiskEvents(current.mode),
-                auditDao.observeRiskEvents(current.mode, PAGE_SIZE, index * PAGE_SIZE),
+                auditDao.countRiskEvents(current.mode, AuditOutcomeRules.FAILURES),
+                auditDao.observeRiskEvents(
+                    current.mode,
+                    AuditOutcomeRules.FAILURES,
+                    PAGE_SIZE,
+                    index * PAGE_SIZE,
+                ),
             ) { total, rows ->
                 val pageCount = if (total == 0) 0 else (total + PAGE_SIZE - 1) / PAGE_SIZE
                 val safePage = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))

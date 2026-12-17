@@ -21,10 +21,15 @@ interface InputPort {
 
     /**
      * 功能：在副屏执行一次滑动
-     * 参数：handle 建屏句柄；path 轨迹点（原生像素，执行层已生成缓动曲线）
+     * 参数：handle 建屏句柄；path 轨迹点（原生像素，执行层已生成缓动曲线）；
+     *       durationMs 总时长（毫秒）；滚轮类控件需要慢速小距离才能精确走格
      * 返回：系统是否接受事件
      */
-    suspend fun swipe(handle: DisplayHandle, path: List<Point>): Boolean
+    suspend fun swipe(
+        handle: DisplayHandle,
+        path: List<Point>,
+        durationMs: Long = DEFAULT_SWIPE_MS,
+    ): Boolean
 
     /**
      * 功能：向副屏注入一次按键
@@ -53,4 +58,9 @@ interface InputPort {
      * 返回：是否写入成功
      */
     suspend fun setClipboard(text: String): Boolean
+
+    companion object {
+        /** 滑动默认总时长（毫秒）；模型未给 duration 时用它。 */
+        const val DEFAULT_SWIPE_MS = 300L
+    }
 }

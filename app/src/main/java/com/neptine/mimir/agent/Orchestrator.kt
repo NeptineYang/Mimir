@@ -27,9 +27,9 @@ import com.neptine.mimir.data.db.dao.TaskDao
 import com.neptine.mimir.data.db.entity.ActionIntentEntity
 import com.neptine.mimir.data.db.entity.AuditEntity
 import com.neptine.mimir.data.db.entity.TaskEntity
-import com.neptine.mimir.data.memory.MemoryWriter
 import com.neptine.mimir.device.ActiveDisplayRegistry
 import com.neptine.mimir.device.DeviceTransport
+import com.neptine.mimir.device.MainDisplaySpecProvider
 import com.neptine.mimir.observation.AuditScreenshotStore
 import com.neptine.mimir.observation.ElementDiff
 import com.neptine.mimir.observation.ObservationAssembler
@@ -68,6 +68,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Singleton
 class Orchestrator @Inject constructor(
     private val transport: DeviceTransport,
+    private val displaySpec: MainDisplaySpecProvider,
     private val activeDisplay: ActiveDisplayRegistry,
     private val assembler: ObservationAssembler,
     private val trees: TreeProvider,
@@ -76,14 +77,14 @@ class Orchestrator @Inject constructor(
     private val planner: Planner,
     private val executor: Executor,
     private val guard: Guard,
-    private val verifier: Verifier,
+    private val completionJudge: CompletionJudge,
     private val audit: AuditRecorder,
     private val applier: ActionApplier,
-    private val memory: MemoryRetriever,
+    private val wheelAdjuster: WheelAdjuster,
+    private val vibrationMute: VibrationMute,
+    private val skillRetriever: com.neptine.mimir.data.memory.MemorySkillRetriever,
     private val credentials: CredentialBroker,
-    private val memoryWriter: MemoryWriter,
-    private val resultReverifier: ResultReverifier,
-    private val evidenceReviewer: EvidenceReviewer,
+    private val memoryDistiller: MemoryDistiller,
     private val summaryWriter: TaskSummaryWriter,
     private val grants: GrantBroker,
     private val conditions: PostCondition,
@@ -116,12 +117,14 @@ class Orchestrator @Inject constructor(
         try {
             // 建屏必须在 try 内、且立刻赋值：prepare 里任何一步失败都要能销毁这块屏，
             // 否则每失败一次就泄漏一个虚拟屏，积累到一定程度新屏的窗口根节点会读不出来。
-            handle = transport.displays.create(DisplaySpec())
+            handle = transport.displays.create(displaySpec.current())
             activeDisplay.bind(handle, taskId)
             prepare(initial, handle)?.let { drive(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            // 任务级异常必须留栈：只写 simpleName 时，NPE 这类没有 message 的异常无法定位。
+            android.util.Log.e(AGENT_TAG, "任务异常终止 task=$taskId", e)
             fail(taskDao.findById(taskId) ?: initial, e.message ?: e::class.java.simpleName)
         } finally {
             // 强制打断会取消这个协程；清理必须在 NonCancellable 里跑，
@@ -132,6 +135,8 @@ class Orchestrator @Inject constructor(
                     runningTaskId = null
                 }
                 handle?.let { retainOrRelease(taskId, it) }
+                // 副屏只隔离显示，隔离不了物理马达：任务收尾必须把目标 App 的振动恢复
+                vibrationMute.restore()
             }
         }
     }
@@ -266,7 +271,7 @@ class Orchestrator @Inject constructor(
             ),
         )
         if (releaseDisplay && activeDisplay.isOwnedBy(taskId)) {
-            activeDisplay.take()?.let { destroyDisplay(it) }
+            activeDisplay.take()?.let { destroyDisplay(it, packageOf(taskId)) }
         }
         notifier.notifyResult(taskId, TaskState.ABORTED, null, task.budgetStepsUsed)
         summaryWriter.schedule(taskId)
@@ -305,7 +310,7 @@ class Orchestrator @Inject constructor(
         if (!terminal) {
             markAborted(taskId, releaseDisplay = true)
         } else if (activeDisplay.isOwnedBy(taskId)) {
-            activeDisplay.take()?.let { destroyDisplay(it) }
+            activeDisplay.take()?.let { destroyDisplay(it, packageOf(taskId)) }
         }
         Log.d(AGENT_TAG, "强制打断收尾 task=$taskId state=${taskDao.findById(taskId)?.state}")
     }
@@ -329,9 +334,15 @@ class Orchestrator @Inject constructor(
 
         // 结果页还留在副屏：用户主动点了通知，此时允许把任务搬到主屏并置顶
         if (handle != null && spec != null && spec.packageName.isNotEmpty()) {
+            // 搬之前留一份页面文字指纹：跨屏会重建 Activity，无痕窗口这类不可恢复的页面
+            // 会变成一个空白标签页（真机复现），搬完必须能自检出来。
+            val before = runCatching { observe(handle) }.getOrNull()
             val moved = moveRetainedTaskToMain(taskId, spec, handle)
             resultViews.clear(taskId)
-            if (moved) return
+            if (moved) {
+                verifyDeliveredPage(task, spec, handle.spec, before)
+                return
+            }
             Log.d(AGENT_TAG, "结果页搬迁失败，退回按包名打开 task=$taskId")
         }
 
@@ -341,6 +352,52 @@ class Orchestrator @Inject constructor(
             Log.d(AGENT_TAG, "按包名打开结果 App task=$taskId pkg=${spec.packageName} 成功=$launched")
         }
         resultViews.clear(taskId)
+    }
+
+    /**
+     * 功能：交付后自检——搬到主屏的结果页是否还在
+     * 参数：task 任务行（可空）；spec 任务约束；displaySpec 建屏参数；before 搬运前的观察
+     * 返回：无；页面丢失时记 DELIVERY_BLANK 并用结果通知如实告知
+     *
+     * 跨屏搬任务会重建 Activity：普通页面能从历史恢复，无痕窗口这类没有可恢复会话的页面
+     * 会变成空白页（真机 2026-12-15 复现）。这里只比较元素文案的保留比例，
+     * 主屏文本不落盘、不进日志，只记"原有 n 段 / 保留 m 段"。
+     */
+    private suspend fun verifyDeliveredPage(
+        task: TaskEntity?,
+        spec: TaskSpec,
+        displaySpec: DisplaySpec,
+        before: ObservationSnapshot?,
+    ) {
+        if (task == null || before == null) return
+        val expected = before.elements.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }.toSet()
+        if (expected.size < MIN_PAGE_TEXTS) return
+        delay(DELIVERY_RECHECK_MS)
+        val main = DisplayHandle(displayId = MAIN_DISPLAY_ID, generation = 0L, spec = displaySpec)
+        // 只取控件树、不取截图：主屏截图会落进内存且对隐私没有必要的二次读取。
+        val after = runCatching { trees.capture(main) }.getOrNull()
+        if (after == null) {
+            Log.d(AGENT_TAG, "交付自检：主屏控件树不可读，跳过")
+            return
+        }
+        if (!PackageScope.isTargetOrChild(spec.packageName, after.packageName)) {
+            Log.d(AGENT_TAG, "交付自检：主屏前台是 ${after.packageName}，不是任务目标，跳过")
+            return
+        }
+        val kept = after.elements.count { it.text.trim() in expected }
+        Log.d(AGENT_TAG, "交付自检：原页 ${expected.size} 段文字，主屏保留 $kept 段")
+        if (kept * 2 >= expected.size) return
+        val reason = "结果页搬到主屏后内容丢失：原页 ${expected.size} 段文字，主屏只剩 $kept 段" +
+            "（无痕窗口跨屏重建后无法还原），可在任务页回看"
+        Log.d(AGENT_TAG, "交付自检：$reason")
+        audit.recordSystemEvent(task, outcome = "DELIVERY_BLANK", result = reason)
+        notifier.notifyResult(
+            taskId = task.taskId,
+            state = runCatching { TaskState.valueOf(task.state) }.getOrDefault(TaskState.DONE),
+            reason = reason,
+            steps = task.stepCount,
+            openResult = false,
+        )
     }
 
     /**
@@ -359,6 +416,10 @@ class Orchestrator @Inject constructor(
         // 拉起之前就要查：这一步会把目标 App 的 task 拉起来，如果用户此刻正在主屏用它，
         // 购物车/草稿/登录态会被两边同时改。等到主循环第一步再查已经晚了（§4.6 第 2 条）。
         if (blockOnMainScreenConflict(current, spec)) return null
+
+        // 任务期静音目标 App 的振动：副屏滚轮/按钮的触感会驱动整机马达，
+        // 主屏用户能明显感觉到；结束在 run 的 finally 里恢复
+        vibrationMute.mute(spec.packageName)
 
         transport.activities.launch(spec.packageName, handle)
         // 目标 App 首帧通常要 1–3s；这里只做粗等，后续每步都有安静判定
@@ -433,8 +494,11 @@ class Orchestrator @Inject constructor(
             // 续跑同样可能重新拉起目标 App，拉起前必须查一次主屏冲突
             if (blockOnMainScreenConflict(current, spec)) return
 
+            // 挂起期间已恢复过振动，续跑要把静音补回来
+            vibrationMute.mute(spec.packageName)
+
             val reused = activeDisplay.take()
-            val opened = reused ?: transport.displays.create(DisplaySpec())
+            val opened = reused ?: transport.displays.create(displaySpec.current())
             handle = opened
             activeDisplay.bind(opened, current.taskId)
             if (reused == null) {
@@ -480,10 +544,12 @@ class Orchestrator @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            android.util.Log.e(AGENT_TAG, "任务异常终止（续跑）task=${current.taskId}", e)
             fail(taskDao.findById(current.taskId) ?: current, e.message ?: e::class.java.simpleName)
         } finally {
             withContext(NonCancellable) {
                 handle?.let { retainOrRelease(current.taskId, it) }
+                vibrationMute.restore()
             }
         }
     }
@@ -536,7 +602,7 @@ class Orchestrator @Inject constructor(
 
         var handle: DisplayHandle? = null
         return try {
-            handle = transport.displays.create(DisplaySpec())
+            handle = transport.displays.create(displaySpec.current())
             transport.activities.launch(spec.packageName, handle)
             delay(LAUNCH_SETTLE_MS)
             val snapshot = observeOrRecover(handle, spec, task)
@@ -557,7 +623,7 @@ class Orchestrator @Inject constructor(
         } catch (e: Throwable) {
             "只读复核不可用：${e.message ?: e::class.java.simpleName}"
         } finally {
-            handle?.let { destroyDisplay(it) }
+            handle?.let { destroyDisplay(it, spec.packageName) }
         }
     }
 
@@ -598,7 +664,7 @@ class Orchestrator @Inject constructor(
      * 返回：任务计划；规划失败或超时退化为单子任务单步骤计划
      *
      * 退化而不是失败：规划器输出不可解析时，至少还能按"整句话当一步"继续执行，
-     * 由动作后置条件与 Verifier 兜底，比直接判死更接近真实可用性。
+     * 由动作后置条件与完成判定兜底，比直接判死更接近真实可用性。
      *
      * 必须有应用层超时：OkHttp 超时叠加重试可能拖过 8 分钟（真机实测任务一直停在 PLANNING，
      * 期间队列锁被占、连放弃广播都排不进来）。超时走同一条退化路径。
@@ -608,9 +674,11 @@ class Orchestrator @Inject constructor(
         firstFrame: ObservationSnapshot,
         task: TaskEntity,
     ): TaskPlan {
-        // 策略只在这里注入（§2.5.6）：它改变"做什么、按什么顺序"，不属于逐步 prompt
-        val preferences = runCatching { memory.retrievePreferences(spec.packageName) }
-            .getOrDefault(emptyList())
+        // 策略只在这里注入（§2.5.6）：它改变"做什么、按什么顺序"，不属于逐步 prompt。
+        // 记忆 v2 起偏好合并为 mem_skill 里 (package='*', capability='PREFERENCE') 的一份。
+        val preferences = listOfNotNull(
+            runCatching { skillRetriever.preference() }.getOrNull(),
+        )
         val planned = withTimeoutOrNull(PLAN_TIMEOUT_MS) {
             try {
                 planner.planTask(spec, preferences, firstFrame)
@@ -674,6 +742,9 @@ class Orchestrator @Inject constructor(
         var task = session.task
         var stepIndex = task.budgetStepsUsed
         var escapeRecoveries = 0
+        // 已真正执行（系统接受并有后置条件）的动作数；用来拦住"什么都没做就 finish"
+        var executedActions = 0
+        var zeroActionFinishRejected = false
 
         while (true) {
             // 计时从"这一轮开始"算起：预算检查、主屏冲突检查都算任务开销，
@@ -788,19 +859,24 @@ class Orchestrator @Inject constructor(
             }
 
             val stepLabel = session.plan.labelOf(session.cursor)
-            // 每步先读记忆再决策（§2.5.6）：命中才写一条 MEMORY_INJECTED，未命中不留噪音
-            val memories = memory.retrieve(session.spec.taskType, snapshot, session.spec.parameters)
-            session.stepMemoryIds = memories.map { it.procedure.id }
-            // 注入过哪些配方要立刻落库：进程若在决策中途被杀，续跑才能把这些配方记成失败
+            // 记忆 v2（§2.5.9）：功能域在任务第一次进入决策时判定一次并缓存，
+            // 之后每步只读本地库；没有经验可注入时 skillText 为空，不留审计噪音。
+            val capability = skillRetriever.matchCapability(
+                task.taskId,
+                session.spec.inputText,
+                session.spec.packageName,
+            )
+            val skillText = skillRetriever.render(session.spec.packageName, capability)
+            session.stepMemoryIds = emptyList()
             task = persistSession(session)
-            if (memories.isNotEmpty()) {
+            if (skillText.isNotBlank()) {
                 recordAudit(
                     task.taskId, stepIndex + 1, snapshot,
                     action = null, decision = null, verdict = null,
                     outcome = "MEMORY_INJECTED",
-                    result = memories.joinToString("；") { it.procedure.title },
-                    memoryUsed = memories.joinToString("；") { "${it.procedure.id}|${it.procedure.title}" },
-                    memoryAssertion = memories.joinToString("；") { it.assertion },
+                    result = capability.orEmpty(),
+                    memoryUsed = "skill|${capability.orEmpty()}",
+                    memoryAssertion = "",
                 )
             }
             // 单步超时只包住"决策"这一段：注入一旦开始就不能取消，取消会留下未知副作用。
@@ -814,7 +890,7 @@ class Orchestrator @Inject constructor(
                         cursor = session.cursor,
                         recentSteps = auditDao.recentSteps(task.taskId, HISTORY_LIMIT),
                         snapshot = snapshot,
-                        memories = memories,
+                        skillText = skillText,
                         credentials = credentials.availableFor(snapshot.packageName),
                     ),
                 )
@@ -853,12 +929,43 @@ class Orchestrator @Inject constructor(
 
             when (val action = decision.action) {
                 is AgentAction.Finish -> {
-                    recordAudit(
-                        task.taskId, stepIndex + 1, snapshot,
-                        action = null, decision = decision, verdict = null,
-                        outcome = "FINISH", result = action.summary,
-                    )
-                    return LoopResult.Finished(snapshot, action.summary)
+                    // 一个动作都没执行就声称完成：真机上这是"页面里已有同名结果"的幻觉。
+                    // 只按页面内容判定时，同名但日期/参数不符的旧结果仍可能被判成完成
+                    // （日历任务实测：旧的字段核对就被骗过）。只驳回一次，把原因写进历史
+                    // 让模型回到计划；查看类任务（答案本就在页面上）不拦。
+                    val viewTask = TaskNature.isViewTask(session.spec.inputText)
+                    val hasPlan = session.plan.subtasks.any { it.steps.isNotEmpty() }
+                    if (!viewTask && hasPlan && executedActions == 0) {
+                        if (!zeroActionFinishRejected) {
+                            zeroActionFinishRejected = true
+                            recordAudit(
+                                task.taskId, stepIndex + 1, snapshot,
+                                action = null, decision = decision, verdict = null,
+                                outcome = "FINISH_REJECTED",
+                                result = "还没有执行任何动作，不能直接声明完成；请按计划执行，" +
+                                    "或在页面上核对到与任务参数完全一致的完成证据后再 finish",
+                            )
+                        } else {
+                            // 驳回后仍然不执行任何动作就再次声称完成：不再交给只看页面的
+                            // 完成判定（同名但日期/参数不符的旧结果会骗过它），直接转人工。
+                            val reason = "连续两次未执行任何动作就声称完成，无法确认结果；请核对页面后决定继续或放弃"
+                            recordAudit(
+                                task.taskId, stepIndex + 1, snapshot,
+                                action = null, decision = decision, verdict = null,
+                                outcome = "FINISH_REJECTED", result = reason,
+                                decisionOverride = "NEED_HUMAN",
+                            )
+                            notifier.notifyResumable(task.taskId, reason)
+                            return suspendForHuman(task, reason)
+                        }
+                    } else {
+                        recordAudit(
+                            task.taskId, stepIndex + 1, snapshot,
+                            action = null, decision = decision, verdict = null,
+                            outcome = "FINISH", result = action.summary,
+                        )
+                        return LoopResult.Finished(snapshot, action.summary)
+                    }
                 }
 
                 is AgentAction.StepDone -> {
@@ -907,6 +1014,7 @@ class Orchestrator @Inject constructor(
                     stepIndex = outcome.stepIndex
                     task = outcome.task
                     session.task = task
+                    if (outcome.actionExecuted) executedActions++
                     when (outcome.kind) {
                         StepKind.CONTINUE -> {
                             // 动作与完成声明合并（"边做边声明"）：这一下既是有效动作、又声称完成了本步。
@@ -1076,7 +1184,7 @@ class Orchestrator @Inject constructor(
 
         // 判据里的文案一个都不在本步入口页面上 → 这是计划期在没见过的页面上猜的标签。
         // 驳回它只会让模型反复重试到重规划上限，最后仍要人处理；改为按声明推进，
-        // 并在审计里写明"弱证据"，把核对压力交给最终的独立复验。
+        // 并在审计里写明"弱证据"，把核对压力交给最终的完成判定。
         if (!groundedInEntryPage(step.postcondition, session)) {
             val advanced = session.plan.advance(session.cursor)
             recordAudit(
@@ -1139,17 +1247,8 @@ class Orchestrator @Inject constructor(
         snapshot: ObservationSnapshot,
         reason: String,
     ): StepResult {
-        // 走到这里说明当前步骤没走通：注入过的配方记一次失败，达到阈值即转 STALE。
-        // 放在最前面而不是重规划成功之后——重规划给不出计划同样说明这一步的配方没帮上忙。
-        val staled = memoryWriter.recordStepFailure(session.stepMemoryIds)
-        if (staled.isNotEmpty()) {
-            // 降级必须留痕：否则"配方为什么突然不参与检索了"只能靠猜
-            audit.recordSystemEvent(
-                task = task,
-                outcome = "MEMORY_STALE",
-                result = staled.joinToString("；") { "「${it.title}」失败 ${it.failCount} 次，移入待复核区" },
-            )
-        }
+        // 记忆 v2：误用计数由 SkillRetriever 在 STALE 处按"该步是否注入过经验"归因，
+        // 旧配方的"步骤失败累计 → STALE"机制随配方表一起下线。
         session.stepMemoryIds = emptyList()
 
         if (session.replans >= MAX_REPLANS) {
@@ -1316,6 +1415,26 @@ class Orchestrator @Inject constructor(
                 task.taskId, stepIndex + 1, snapshot, action, decision, verdict = null,
                 outcome = "STALE", digest = digest, result = "页面已变，动作作废",
             )
+            // 这一步若用过记忆，说明经验指向的入口已不在当前页面：记一次误用（§2.5.9）
+            val misfire = runCatching {
+                skillRetriever.recordMisfire(task.taskId, stepIndex + 1, task.packageName)
+            }.getOrNull()
+            if (misfire != null && misfire.touched.isNotEmpty()) {
+                recordAudit(
+                    task.taskId, stepIndex + 1, snapshot, action = null, decision = null, verdict = null,
+                    outcome = "MEMORY_SKILL_MISFIRED",
+                    result = misfire.touched.joinToString("、"),
+                )
+            }
+            if (misfire != null && misfire.disabled.isNotEmpty()) {
+                // 停用要当场告知：用户正在看任务，晚一步就可能以为"经验还在生效"
+                recordAudit(
+                    task.taskId, stepIndex + 1, snapshot, action = null, decision = null, verdict = null,
+                    outcome = "MEMORY_SKILL_DISABLED",
+                    result = misfire.disabled.joinToString("、"),
+                )
+                notifier.notifyMemoryDisabled(task.packageName, misfire.disabled)
+            }
             return StepResult(
                 stepIndex + 1,
                 persistProgress(task, stepIndex + 1, snapshot, false, stepLabel),
@@ -1323,7 +1442,13 @@ class Orchestrator @Inject constructor(
             )
         }
 
-        val verdict = guard.assess(session.spec, action, snapshot)
+        val verdict = guard.assess(
+            session.spec,
+            action,
+            snapshot,
+            // 输入框正文可能不暴露给无障碍；上一步真正落盘的正文是发送豁免的第二证据。
+            session.lastTextWrite?.substringBefore('|'),
+        )
 
         // 点餐/下单类任务走到「立即支付」这种只剩付款的按钮：不再代点，也不把用户喊回来重跑，
         // 直接把当前页面按结果页交付；地址与备注已在前面填好，本人过来只需要点一下付款。
@@ -1391,7 +1516,14 @@ class Orchestrator @Inject constructor(
 
         intent?.let { intentDao.upsert(it.copy(status = "INJECTING", grantId = grantId)) }
 
-        var applied = runCatching { applier.apply(session.handle, action, snapshot) }.getOrDefault(false)
+        // 数值滚轮交给本地闭环：模型只给目标值，这里按实时读数连续甩动并回读
+        val wheelResult = if (action.kind == ActionKind.SCROLL_TO) {
+            wheelAdjuster.adjust(session.handle, snapshot, action)
+        } else {
+            null
+        }
+        var applied = wheelResult?.accepted
+            ?: runCatching { applier.apply(session.handle, action, snapshot) }.getOrDefault(false)
         val quiet = stability.awaitQuiet(session.handle, QUIET_TIMEOUT_MS)
 
         val evidenceFrames = postActionFrames(session.handle)
@@ -1399,7 +1531,8 @@ class Orchestrator @Inject constructor(
         val evidenceTree = evidenceFrames.second ?: quiet.lastTree
         var effect = conditions.assess(snapshot, action, evidenceFrames.first, evidenceTree)
         var evidence = evidenceOf(applied, effect, weak = evidenceFrames.first == null) +
-            diffEvidence(snapshot, evidenceFrames.first, evidenceTree)
+            diffEvidence(snapshot, evidenceFrames.first, evidenceTree) +
+            (wheelResult?.let { "；${it.note}" } ?: "")
         // 回放用的前/后帧：前帧直接用观察里的截图，后帧用动作后一致观察的截图；
         // 两者都不额外取帧，避免为了留存证据给每个动作再加一次 200ms 的取帧成本。
         var afterImageBytes = evidenceFrames.first?.image?.bytes
@@ -1716,115 +1849,70 @@ class Orchestrator @Inject constructor(
     }
 
     /**
-     * 功能：验证阶段——初验、独立复验与三态结论
+     * 功能：验证阶段——由完成判定员看任务停下时的页面判定是否完成
      * 参数：session 执行会话；snapshot 完成时的观察；summary 模型给出的完成说明
      * 返回：无；状态落库
+     *
+     * 验收标准只有一条：任务目标是否在最终页面上得到满足。不再按 App 注册复验路线，
+     * 也不再把计划期猜的字段当硬门槛；判定通过后，证据片段还要经过本地逐字复核。
+     * 不通过时按任务性质分流：交付页（查看/购物）交付页面，其余转人工。
      */
     private suspend fun verifyPhase(session: Session, snapshot: ObservationSnapshot, summary: String) {
         val verifying = transition(session.task, TaskState.VERIFYING)
-        val primary = verifier.check(session.spec, snapshot, "初验")
-        // 初验没过也要走复验：契约字段是计划期盲猜的，"文案不符"不等于"没做成"。
-        // 复验页可达时，由 reviewer 从该页原文里摘证据，再由本地逐字核对（两段式契约）。
-        val reach = runCatching { resultReverifier.reach(session.spec, session.handle, snapshot) }
-            .getOrElse { ReachResult(null, "复验路线异常：${it.message ?: it::class.java.simpleName}") }
-        val adopted = if (!primary.passed && reach.snapshot != null) {
-            runCatching { evidenceReviewer.extract(session.spec, reach.snapshot!!) }
-                .getOrElse {
-                    EvidenceOutcome(false, emptyList(), "证据核对异常：${it.message ?: it::class.java.simpleName}")
-                }
-        } else {
-            null
-        }
-        // 没有注册复验路线时退一步：给页面一点时间稳定，再做一次同页重读。
-        // 查看类任务只读前台包名——视频/直播页永远在动，等不到"一致观察"（真机 B 站实测），
-        // 用整帧快照会把一次成功判成"未复验"。
+        // 查看类任务直接看完成时的快照：视频/直播页一直在动，等不到"一致观察"，
+        // 再取一次反而可能读不到页面（真机 B 站实测）。其余任务稍等再取一份新观察，
+        // 避免"刚点完就 finish"读到过渡页。
         val viewTask = TaskNature.isViewTask(session.spec.inputText)
-        // 查看类任务的初验判据是"前台包名"（在 Verifier 内决定），不是这里的字段级初验；
-        // 字段级初验对这类任务本来就会因为计划期盲猜的文案失败，不能拿它当门槛。
-        val needsReadback = reach.snapshot == null && (viewTask || primary.passed)
-        Log.d(
-            AGENT_TAG,
-            "验证：viewTask=$viewTask 字段初验=${primary.passed} 复验页=${reach.snapshot != null} " +
-                "输入=${session.spec.inputText.take(24)}",
-        )
-        val readbackPackage = if (needsReadback && viewTask) {
-            delay(READBACK_DELAY_MS)
-            val foreground = runCatching {
-                transport.activities.foregroundOn(session.handle)?.packageName
-            }.getOrNull()
-            // 无障碍窗口根节点在播放页会短暂读不到（§5.6 第 3 条），此时退回 AMS：
-            // 目标包在副屏上仍有任务，就说明页面没有被销毁。
-            val packageName = foreground ?: runCatching {
-                if (transport.activities.hasTaskOnDisplay(session.spec.packageName, session.handle)) {
-                    session.spec.packageName
-                } else {
-                    null
-                }
-            }.getOrNull()
-            Log.d(AGENT_TAG, "复验重读：前台=${foreground ?: "读不到"} 采用=${packageName ?: "无"}")
-            packageName
+        val judged = if (viewTask) {
+            snapshot
         } else {
-            null
-        }
-        val readback = if (needsReadback && !viewTask) {
             runCatching {
                 delay(READBACK_DELAY_MS)
                 observe(session.handle)
-            }.getOrNull()
-        } else {
-            null
+            }.getOrNull() ?: snapshot
         }
-        val result = verifier.verify(
-            spec = session.spec,
-            primary = snapshot,
-            secondary = reach.snapshot,
-            secondaryUnreachable = reach.note,
-            adopted = adopted,
-            readback = readback,
-            viewTask = viewTask,
-            readbackPackage = readbackPackage,
+        val verdict = runCatching { completionJudge.judge(session.spec, judged, summary) }
+            .getOrElse {
+                JudgeVerdict(false, emptyList(), "完成判定异常：${it.message ?: it::class.java.simpleName}")
+            }
+        Log.d(
+            AGENT_TAG,
+            "验证：viewTask=$viewTask 判定=${verdict.achieved} " +
+                "页面=${judged.packageName}/${judged.activityName} 输入=${session.spec.inputText.take(24)}",
         )
 
-        val target = when (result.outcome) {
-            VerificationOutcome.DONE -> TaskState.DONE
-            VerificationOutcome.DONE_READBACK -> TaskState.DONE_READBACK
-            VerificationOutcome.COMPLETED_UNVERIFIED -> TaskState.COMPLETED_UNVERIFIED
-            // 交付页任务的交付物就是页面本身：模型已停在目标页，字段文案对不上
-            // （点赞只有图标、问答标点不同、美团购物车写「已加购商品」）不该把人叫回来处理，
-            // 直接交付结果页通知，让用户自己看那一页。
-            VerificationOutcome.MISMATCH -> if (TaskNature.isDeliveryPageTask(session.spec.inputText)) {
-                TaskState.COMPLETED_UNVERIFIED
-            } else {
-                TaskState.NEED_HUMAN
-            }
+        val target = when {
+            verdict.achieved -> TaskState.DONE
+            TaskNature.isDeliveryPageTask(session.spec.inputText) -> TaskState.COMPLETED_UNVERIFIED
+            else -> TaskState.NEED_HUMAN
         }
         recordAudit(
             taskId = verifying.taskId,
             stepIndex = verifying.budgetStepsUsed + 1,
-            snapshot = snapshot,
+            snapshot = judged,
             action = null,
             decision = null,
             verdict = null,
-            outcome = result.outcome.name,
+            // 判定通过 = DONE（0.4.17 起唯一自动成功终态，历史 DONE_READBACK 仅保留展示），
+            // 转人工 = MISMATCH，交付页 = COMPLETED_UNVERIFIED。
+            outcome = when (target) {
+                TaskState.DONE -> "DONE"
+                TaskState.NEED_HUMAN -> "MISMATCH"
+                else -> "COMPLETED_UNVERIFIED"
+            },
             result = summary,
-            evidence = (result.evidence + listOfNotNull(
-                result.note,
-                // 复验不可达的技术原因只留在审计里：任务行与通知用给人看的说法。
-                reach.note,
-                result.unreachableReason,
-            )).joinToString("；"),
+            evidence = buildString {
+                append("判定：${verdict.reason}")
+                if (verdict.evidence.isNotEmpty()) {
+                    append("；证据：${verdict.evidence.joinToString("；")}")
+                }
+            },
             decisionOverride = if (target == TaskState.NEED_HUMAN) "NEED_HUMAN" else "ALLOW",
         )
-        val terminal = terminalReason(session.spec, target, summary, result)
+        val terminal = terminalReason(session.spec, target, summary)
         val reasonCode = when (target) {
             TaskState.DONE -> TaskReason.DONE
-            TaskState.DONE_READBACK -> TaskReason.DONE_READBACK
-            TaskState.COMPLETED_UNVERIFIED ->
-                if (result.outcome == VerificationOutcome.MISMATCH) {
-                    TaskReason.DELIVERED_UNVERIFIED
-                } else {
-                    TaskReason.COMPLETED_UNVERIFIED
-                }
+            TaskState.COMPLETED_UNVERIFIED -> TaskReason.DELIVERED_UNVERIFIED
             TaskState.NEED_HUMAN -> TaskReason.VERIFY_MISMATCH
             else -> null
         }
@@ -1842,15 +1930,9 @@ class Orchestrator @Inject constructor(
             scheduleResultRelease(verified.taskId)
         }
 
-        // 任务结束后按结局决定是否把本轮轨迹写成配方（§2.5.5）。
-        // 只有 DONE 才写；其它结局写 MEMORY_SKIPPED，闸门要可见，不能静默。
-        recordMemoryOutcome(
-            verifying,
-            session.spec,
-            result.outcome,
-            session.entrySnapshot,
-            overlaySegments = session.overlaySeen,
-        )
+        // 任务结束后按结局安排记忆提炼（§2.5.9）：只有 DONE / DONE_READBACK 会写入，
+        // 其余结局由 MemoryDistiller 记 MEMORY_SKILL_SKIPPED，闸门要可见。
+        recordMemoryOutcome(verifying)
 
         if (target == TaskState.NEED_HUMAN) {
             notifier.notifyResumable(verifying.taskId, terminal)
@@ -1867,32 +1949,26 @@ class Orchestrator @Inject constructor(
     }
 
     /**
-     * 功能：把验证结论翻成用户能执行的一句话
-     * 参数：spec 任务约束；target 终态；summary 完成说明；result 验证结论
+     * 功能：把判定结论翻成用户能执行的一句话
+     * 参数：spec 任务约束；target 终态；summary 完成说明
      * 返回：写进任务行与结果通知的说明
      *
-     * 交付页任务的 MISMATCH 已按"结果页交付"处理（不转人工），但原始说明是
-     * 「初验未通过：订单已提交（期望包含…）」——用户读到的是失败。这里改成
-     * "停在哪一页、接下来做什么"；字段不符的细节留在审计证据里。
+     * 判定未通过时不能把模型自述当成结论：操作类明确告诉用户需要检查；
+     * 交付页说清"停在哪一页、接下来怎么做"；判定理由的细节留在审计证据里。
      */
     private fun terminalReason(
         spec: TaskSpec,
         target: TaskState,
         summary: String,
-        result: VerificationResult,
     ): String {
-        if (target == TaskState.COMPLETED_UNVERIFIED &&
-            TaskNature.isDeliveryPageTask(spec.inputText) &&
-            result.outcome == VerificationOutcome.MISMATCH
-        ) {
+        if (target == TaskState.COMPLETED_UNVERIFIED) {
             val handover = isOrderingTask(spec) && summary.contains("待支付")
             return if (handover) summary else "已停在目标页面；点击结果通知可直接打开查看"
         }
-        if (target == TaskState.NEED_HUMAN && result.outcome == VerificationOutcome.MISMATCH) {
-            // 操作类任务没有完成证据：不再包装成"已停在目标页"，明确告诉用户需要检查。
+        if (target == TaskState.NEED_HUMAN) {
             return "未找到完成证据，任务已暂停；请检查当前页面后决定继续或放弃"
         }
-        return result.unreachableReason ?: summary
+        return summary
     }
 
     /**
@@ -1927,7 +2003,7 @@ class Orchestrator @Inject constructor(
             Log.d(AGENT_TAG, "释放保留页跳过：副屏归运行中的任务 $owner state=$state")
             return false
         }
-        destroyDisplay(handle)
+        destroyDisplay(handle, packageOf(owner))
         resultViews.clear(owner)
         Log.d(
             AGENT_TAG,
@@ -1950,7 +2026,7 @@ class Orchestrator @Inject constructor(
             if (!resultViews.isPending(taskId)) return@launch
             val handle = activeDisplay.current()
             if (handle != null && activeDisplay.isOwnedBy(taskId)) {
-                destroyDisplay(handle)
+                destroyDisplay(handle, packageOf(taskId))
             }
             resultViews.clear(taskId)
             Log.d(AGENT_TAG, "结果页保留超时，已释放副屏 task=$taskId")
@@ -1958,33 +2034,16 @@ class Orchestrator @Inject constructor(
     }
 
     /**
-     * 功能：把任务终局的记忆写入结论落成审计
-     * 参数：task 已迁到 VERIFYING 的任务；spec 任务约束；outcome 验证结论；
-     *       entrySnapshot 任务入口页观察；overlaySegments 本轮轨迹是否含一次性遮挡
+     * 功能：安排任务终局的记忆提炼
+     * 参数：task 已到终态的任务
      * 返回：无
      *
-     * 轨迹不足以构成配方时什么都不写：噪声审计会让"为什么没长记忆"更难查，而不是更好查。
-     * 写成 MEMORY_SKIPPED 而不是静默返回，是因为当前主路径到不了 DONE——
-     * 不写出来，下一个人会以为自动学习根本没实现，而不是"实现了但闸门没开"。
+     * 记忆 v2（§2.5.9）在独立作用域里异步提炼，不阻塞收尾（收尾还要还输入法、释放副屏）。
+     * 是否写入、写什么由 MemoryDistiller 判定；结果落 MEMORY_SKILL_WRITTEN / _SKIPPED 审计，
+     * 「为什么没长记忆」始终可查。
      */
-    private suspend fun recordMemoryOutcome(
-        task: TaskEntity,
-        spec: TaskSpec,
-        outcome: VerificationOutcome,
-        entrySnapshot: ObservationSnapshot,
-        overlaySegments: Boolean = false,
-    ) {
-        val rows = runCatching { auditDao.actionsOf(task.taskId) }.getOrDefault(emptyList())
-        val write = runCatching {
-            memoryWriter.observeResult(task, spec, outcome, rows, entrySnapshot, overlaySegments)
-        }.getOrNull() ?: return
-        val (label, text) = when (write) {
-            is MemoryWriteResult.Written -> "MEMORY_WRITTEN" to
-                "「${write.title}」${write.detail}；累计成功 ${write.successCount} 次，状态 ${write.status.name}"
-            is MemoryWriteResult.Skipped -> "MEMORY_SKIPPED" to
-                "重建了 ${write.stepCount} 步（key=${write.stableKey.take(STABLE_KEY_HINT)}）但未写入：${write.reason}"
-        }
-        audit.recordSystemEvent(task = task, outcome = label, result = text, decision = "ALLOW")
+    private fun recordMemoryOutcome(task: TaskEntity) {
+        memoryDistiller.schedule(task.taskId)
     }
 
     /**
@@ -3121,7 +3180,8 @@ class Orchestrator @Inject constructor(
             Log.d(AGENT_TAG, "任务结束，保留副屏 ${handle.displayId} 供人工处理/查看结果")
             return
         }
-        destroyDisplay(handle)
+        // 自动完成的任务：收屏前清掉目标 App 在副屏上的任务，避免最近任务里留下白卡。
+        destroyDisplay(handle, packageOf(taskId))
     }
 
     /**
@@ -3139,7 +3199,7 @@ class Orchestrator @Inject constructor(
         if (state != TaskState.NEED_HUMAN.name) return false
         val retainedFor = activeDisplay.retainedForMs()
         if (retainedFor < maxRetainedMs) return false
-        destroyDisplay(handle)
+        destroyDisplay(handle, packageOf(owner))
         resultViews.clear(owner)
         runCatching {
             notifier.notifySelfOnly(
@@ -3153,16 +3213,48 @@ class Orchestrator @Inject constructor(
 
     /**
      * 功能：销毁副屏并释放输入法
-     * 参数：handle 建屏句柄
+     * 参数：handle 建屏句柄；cleanupPackage 收屏前要清理副屏任务的目标包（可为空）
      * 返回：无
+     *
+     * 先移除目标 App 在副屏上的任务再销毁虚拟屏：部分 ROM 会把"内容已销毁"的任务
+     * 留在最近任务里，缩略图是白屏、点开回到 App 首页（真机反馈）。只清这块屏上的
+     * 任务，不动主屏那份，也不强杀进程。
      *
      * 清理失败也要吞掉，不能让一次异常掩盖真正的失败原因。
      */
-    private suspend fun destroyDisplay(handle: DisplayHandle) {
+    private suspend fun destroyDisplay(handle: DisplayHandle, cleanupPackage: String? = null) {
         activeDisplay.clear(handle)
         runCatching { transport.ime.restore() }
+        if (cleanupPackage != null) {
+            val cleared = runCatching {
+                transport.activities.removeTasksOnDisplay(cleanupPackage, handle)
+            }.getOrDefault(false)
+            // 广告/深链会把目标 App 的副本甩到主屏（浏览器冷启动实测：它自己发不带 display 的
+            // VIEW intent），任务结束时没人清就会留在用户主屏上。只在"收屏"这条路径清，
+            // moveRetainedTaskToMain 传的 cleanupPackage 为 null，不会把刚交付的页面删掉。
+            val outside = runCatching {
+                transport.activities.removeTasksOutside(cleanupPackage, handle)
+            }.getOrDefault(false)
+            Log.d(
+                AGENT_TAG,
+                "收屏前清理副屏任务 pkg=$cleanupPackage display=${handle.displayId} " +
+                    "cleared=$cleared outside=$outside",
+            )
+        }
         runCatching { transport.displays.destroy(handle) }
     }
+
+    /**
+     * 功能：取任务的目标包名，用于收屏前清理副屏任务
+     * 参数：taskId 任务标识
+     * 返回：包名；任务不存在、spec 不可读或包名为空时为 null
+     */
+    private suspend fun packageOf(taskId: String): String? =
+        runCatching {
+            taskDao.findById(taskId)?.specJson
+                ?.let { TaskSpecCodec.decode(it).packageName }
+                ?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
 
     /**
      * 一次任务执行期间的会话状态；不落库的部分只在这里。
@@ -3388,6 +3480,15 @@ class Orchestrator @Inject constructor(
 
         /** 同页重读前的静置时间：让页面完成渲染与动画，第二份快照才真的"新"。 */
         const val READBACK_DELAY_MS = 1500L
+
+        /** 交付自检：等跨屏重建完成后再看主屏，太早会读到旧帧。 */
+        const val DELIVERY_RECHECK_MS = 1800L
+
+        /** 交付自检：原页至少要有这么多段文字才值得比对，空白页不参与。 */
+        const val MIN_PAGE_TEXTS = 3
+
+        /** 主屏 displayId；交付自检只读这一屏的前台包名与元素文案。 */
+        const val MAIN_DISPLAY_ID = 0
 
         /** 记忆审计里回显稳定键的长度上限。 */
         const val STABLE_KEY_HINT = 80

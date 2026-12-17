@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -152,6 +153,9 @@ fun TakeoverScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .background(colors.canvas)
                 .statusBarsPadding()
+                // 接管页是 edge-to-edge：不补导航栏 inset 时，底部「继续一次」会落到
+                // 手势导航区里，点击被系统吃掉（真机实测按钮范围 [88,2347][992,2400]）。
+                .navigationBarsPadding()
                 .imePadding(),
         ) {
             Row(

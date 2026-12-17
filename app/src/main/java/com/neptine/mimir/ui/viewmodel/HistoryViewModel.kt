@@ -6,17 +6,12 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.neptine.mimir.agent.Orchestrator
 import com.neptine.mimir.agent.TaskSummaryWriter
-import com.neptine.mimir.core.contract.MemorySource
-import com.neptine.mimir.core.contract.MemoryStatus
-import com.neptine.mimir.core.contract.Preference
 import com.neptine.mimir.data.db.MimirDatabase
-import com.neptine.mimir.data.memory.ProcedureCodec
 import com.neptine.mimir.observation.AuditScreenshotStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
-import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -235,41 +230,6 @@ class HistoryViewModel @Inject constructor(
         summaryWriter.schedule(taskId)
     }
 
-    /**
-     * 功能：把一条历史任务的上下文保存成偏好
-     * 参数：draft 偏好草稿；onFailure 保存失败回调；onSaved 保存成功回调
-     * 返回：无
-     *
-     * 来源记 USER_TAUGHT、置信度 0.9：这是"任务后确认"，带着那一次任务的上下文，
-     * 未必是长期偏好；手写偏好的 1.0 不该被它拉平。
-     */
-    fun savePreference(
-        draft: PreferenceDraft,
-        onFailure: (String) -> Unit,
-        onSaved: () -> Unit,
-    ) {
-        viewModelScope.launch {
-            runCatching {
-                val preference = Preference(
-                    id = UUID.randomUUID().toString(),
-                    scope = draft.scope.trim().ifEmpty { null },
-                    category = draft.category,
-                    subject = draft.subject.trim().ifEmpty { null },
-                    title = draft.title.trim(),
-                    content = draft.content.trim(),
-                    value = draft.value.trim().ifEmpty { draft.content.trim() },
-                    confidence = TAUGHT_PREFERENCE_CONFIDENCE,
-                    source = MemorySource.USER_TAUGHT,
-                    status = MemoryStatus.ACTIVE,
-                    hitCount = 0,
-                    lastUsedAt = 0L,
-                    createdAt = System.currentTimeMillis(),
-                )
-                database.memoryDao().upsertPreference(ProcedureCodec.toEntity(preference))
-            }.onSuccess { onSaved() }
-                .onFailure { onFailure(it.message ?: "保存失败") }
-        }
-    }
 
     /**
      * 功能：删除一条历史任务
@@ -293,9 +253,6 @@ class HistoryViewModel @Inject constructor(
     }
 
     private companion object {
-        /** 任务后确认的偏好置信度：低于手写 1.0，高于未验证的自动推断。 */
-        const val TAUGHT_PREFERENCE_CONFIDENCE = 0.9
-
         /** 每页任务数。 */
         const val PAGE_SIZE = 20
     }

@@ -118,4 +118,98 @@ class RiskLexiconTest {
         assertTrue(RiskLexicon.isSendTarget("Reply"))
         assertFalse(RiskLexicon.isSendTarget("Sender"))
     }
+
+    /** 网页表单的「提交」按整段识别；「提交订单」「提交反馈」等长文案仍走授权。 */
+    @Test
+    fun formSubmitTargetMatchesWholeLabelOnly() {
+        assertTrue(RiskLexicon.isFormSubmitTarget("提交"))
+        assertTrue(RiskLexicon.isFormSubmitTarget("Submit"))
+        assertFalse(RiskLexicon.isFormSubmitTarget("提交订单"))
+        assertFalse(RiskLexicon.isFormSubmitTarget("提交申请"))
+        assertFalse(RiskLexicon.isFormSubmitTarget("提交反馈"))
+    }
+
+    /** 消息/提问类任务直接豁免；搜索/翻译不因任务类型单独放行，靠正文溯源。 */
+    @Test
+    fun explicitSendIntentCoversMessageAndAsk() {
+        assertTrue(RiskLexicon.isExplicitMessageSend("给张三发消息说明天见", "SEND_MESSAGE"))
+        assertTrue(RiskLexicon.isExplicitMessageSend("在DeepSeek里问一个问题", "GENERAL"))
+        // 「File Transfer Helper」不是资金任务：transfer 单独出现不该触发豁免排除（微信实测）
+        assertTrue(
+            RiskLexicon.isExplicitMessageSend(
+                "Send hello to File Transfer Helper on WeChat",
+                "SEND_MESSAGE",
+            ),
+        )
+        assertFalse(RiskLexicon.isExplicitMessageSend("在DeepSeek里搜索ONNX是什么", "SEARCH"))
+        assertFalse(RiskLexicon.isExplicitMessageSend("用 DeepSeek 翻译这句话", "TRANSLATE"))
+        assertFalse(RiskLexicon.isExplicitMessageSend("给张三转账100元", "TRANSFER"))
+        assertFalse(RiskLexicon.isExplicitMessageSend("Transfer money to Alice", "SEND_MESSAGE"))
+        assertFalse(RiskLexicon.isExplicitMessageSend("发一个红包给张三", "SEND_MESSAGE"))
+        // 任务类型属于资金场景：即使原话只写「发给」，也不豁免
+        assertFalse(RiskLexicon.isExplicitMessageSend("发给张三100", "SEND_MONEY"))
+    }
+
+    /** 输入框里的正文来自用户任务时，发送不再确认。 */
+    @Test
+    fun typedTaskContentSkipsSendConfirmation() {
+        assertTrue(
+            RiskLexicon.isTaskContent(
+                "在DeepSeek里搜索ONNX是什么",
+                "SEARCH",
+                emptyMap(),
+                listOf("ONNX是什么"),
+            ),
+        )
+        assertTrue(
+            RiskLexicon.isTaskContent(
+                "给张三发消息",
+                "SEND_MESSAGE",
+                mapOf("正文" to "明天下午三点开会"),
+                listOf("明天下午三点开会"),
+            ),
+        )
+        // File Transfer Helper 不是资金任务，正文 hello 来自任务
+        assertTrue(
+            RiskLexicon.isTaskContent(
+                "Send hello to File Transfer Helper on WeChat",
+                "SEND_MESSAGE",
+                mapOf("messageContent" to "hello"),
+                listOf("hello"),
+            ),
+        )
+        // 标点/空格差异不影响比对
+        assertTrue(
+            RiskLexicon.isTaskContent(
+                "在 DeepSeek 里搜索：ONNX 是什么？",
+                "GENERAL",
+                emptyMap(),
+                listOf("ONNX 是什么?"),
+            ),
+        )
+    }
+
+    /** 正文不是用户任务里的内容时，仍走确认。 */
+    @Test
+    fun unrelatedDraftStillNeedsConfirmation() {
+        assertFalse(RiskLexicon.isTaskContent("打开微信看看", "GENERAL", emptyMap(), listOf("你好")))
+        assertFalse(RiskLexicon.isTaskContent("打开DeepSeek", "GENERAL", emptyMap(), emptyList()))
+        // 资金任务不豁免，即使正文命中
+        assertFalse(
+            RiskLexicon.isTaskContent(
+                "给张三转账100元",
+                "TRANSFER",
+                mapOf("金额" to "100"),
+                listOf("100"),
+            ),
+        )
+        assertFalse(
+            RiskLexicon.isTaskContent(
+                "发给张三100",
+                "SEND_MONEY",
+                mapOf("金额" to "100"),
+                listOf("100"),
+            ),
+        )
+    }
 }

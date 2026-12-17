@@ -1,7 +1,6 @@
 package com.neptine.mimir.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -21,26 +20,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 结果通知渠道标识。
- *
- * 渠道创建后重要性不可改，必须换 id 才能把 LOW 升成 HIGH；旧渠道建时删掉。
- * 这个常量被设置页用来读渠道当前重要性、判断横幅能不能弹，两处必须一致。
- */
-const val RESULT_CHANNEL_ID = "mimir_result_v2"
-
-/**
  * 人工交接通知（设计文档 §4.3）。
  *
  * 交接不是"停下等用户"，而是"副屏暂停 + 通知栏挂起"：用户可以在任何时刻处理，
- * agent 不占屏。交接渠道用 HIGH 重要性，会以横幅弹出并短促震动——
- * 早期用 LOW 是怕打扰，但代价是用户根本注意不到任务停在那里。
+ * agent 不占屏。交接与结果、特权提醒共用统一渠道「任务通知」：HIGH 重要性，
+ * 会以横幅弹出并短促震动——早期用 LOW 是怕打扰，但代价是用户根本注意不到任务停在那里。
  *
  * 两档动作集合不同，不能合并：L2A 提供「继续一次 / 放弃 / 我来处理」；
  * L2B 只有「放弃 / 我来处理」，因为支付、密码、验证码只能由本人完成。
  * 共享状态冲突、前台不符这类可自行恢复的挂起提供「继续」，但不签发任何授权。
- *
- * 任务结果走独立渠道（§4.1 完成报告）：横幅弹出但静音无振动，
- * 让用户当场知道"任务完成了"，又不像交接那样急着要人接手。
  */
 @Singleton
 class HandoffNotifier @Inject constructor(
@@ -83,12 +71,41 @@ class HandoffNotifier @Inject constructor(
     }
 
     /**
+     * 功能：通知某条经验因连续误用被自动停用
+     * 参数：packageName 归属包名；capabilities 被停用的功能域
+     * 返回：无
+     *
+     * 用结果渠道、固定通知 id：这不是需要立刻处理的交接，只让人知道"那条经验已经不再注入"。
+     * 固定 id 让多次停用只留最新一条，不在通知栏堆积。
+     */
+    fun notifyMemoryDisabled(packageName: String, capabilities: List<String>) {
+        if (capabilities.isEmpty()) return
+        ensureNoticeChannel(context)
+        val label = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(packageName)
+        val body = "%1\$s · %2\$s：连续两次用它在错误位置点击，已自动停用；可在记忆页重新开启。"
+            .tStatic(label, capabilities.joinToString("、"))
+        val notification = NotificationCompat.Builder(context, NOTICE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("已自动停用一条经验".tStatic())
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(mainIntent("memory"))
+        manager().notify(MEMORY_DISABLED_NOTIFICATION_ID, notification.build())
+    }
+
+    /**
      * 功能：投递一条任务结果通知
      * 参数：taskId 任务标识；state 任务终态；reason 结束原因（可为空）；steps 已执行步数；
      *       openResult 是否把整条通知点击指向结果页
      * 返回：无
      *
-     * 与交接通知分开渠道：交接是"停下来等你处理"，需要动作按钮；结果是"这一轮结束了"，只供回看。
+     * 与交接通知共用统一渠道「任务通知」：交接是"停下来等你处理"，需要动作按钮；
+     * 结果是"这一轮结束了"，只供回看。
      * 投递前先撤掉同一任务的交接通知，避免通知栏同时留着"需要你处理"和"已完成"两条自相矛盾的提示。
      */
     fun notifyResult(
@@ -99,14 +116,14 @@ class HandoffNotifier @Inject constructor(
         openResult: Boolean = false,
     ) {
         clear(taskId)
-        ensureResultChannel()
+        ensureNoticeChannel(context)
 
         val body = listOfNotNull(
             reason?.takeIf(String::isNotEmpty),
             "已执行 %1\$d 步".tStatic(steps),
             when (state) {
-                TaskState.DONE -> "已通过完成契约验证".tStatic()
-                TaskState.DONE_READBACK -> "已通过同页重读复核（没有注册专用复验路线）".tStatic()
+                TaskState.DONE -> "已完成判定：任务目标在最终页面上得到满足，证据经本地逐字复核".tStatic()
+                TaskState.DONE_READBACK -> "已完成判定：任务目标在最终页面上得到满足，证据经本地逐字复核".tStatic()
                 TaskState.VERIFIED_BY_HUMAN -> "已由你核对确认".tStatic()
                 TaskState.COMPLETED_UNVERIFIED -> "未复验，可手动打开 App 核对".tStatic()
                 else -> "未形成可复验的完成结论".tStatic()
@@ -115,7 +132,7 @@ class HandoffNotifier @Inject constructor(
             "点击通知直接打开结果页".takeIf { openResult }?.tStatic(),
         ).joinToString("；".tStatic())
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_RESULT_ID)
+        val notification = NotificationCompat.Builder(context, NOTICE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(resultTitle(state))
             .setContentText(body)
@@ -167,7 +184,7 @@ class HandoffNotifier @Inject constructor(
      */
     private fun resultTitle(state: TaskState): String = when (state) {
         TaskState.DONE -> "任务已完成".tStatic()
-        TaskState.DONE_READBACK -> "任务已完成（重读复核）".tStatic()
+        TaskState.DONE_READBACK -> "任务已完成（判定通过）".tStatic()
         TaskState.VERIFIED_BY_HUMAN -> "任务已完成（人工核对）".tStatic()
         TaskState.COMPLETED_UNVERIFIED -> "任务完成（未复验）".tStatic()
         TaskState.FAILED -> "任务失败".tStatic()
@@ -181,10 +198,10 @@ class HandoffNotifier @Inject constructor(
      * 返回：无
      */
     private suspend fun post(taskId: String, title: String, summary: String, continueLabel: String?) {
-        ensureChannel()
+        ensureNoticeChannel(context)
         val thumbnail = handoffThumbnail()
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, NOTICE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle(title)
             .setContentText(summary)
@@ -319,57 +336,6 @@ class HandoffNotifier @Inject constructor(
     }
 
     /**
-     * 功能：建立交接通知渠道
-     * 参数：无
-     * 返回：无
-     */
-    private fun ensureChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "需要你处理".tStatic(),
-            // 交接通知是"agent 卡住了、需要人处理"，必须能打断用户：高优先级才会弹横幅。
-            // 早期用 LOW 是怕打扰，但代价是用户根本注意不到任务停在那里。
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "任务被闸门拦下时在这里提示；会以横幅弹出并短促震动。".tStatic()
-            setSound(null, null)
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0, 120, 120, 120)
-            // 锁屏可见：黑屏/锁屏状态下也要看得到"哪一步需要你"，
-            // 否则用户拿起手机只能看到一条"内容已隐藏"。
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        manager().createNotificationChannel(channel)
-    }
-
-    /**
-     * 功能：建立任务结果通知渠道
-     * 参数：无
-     * 返回：无
-     *
-     * 重要性用 HIGH：结果通知必须在主屏当前任何状态下弹出横幅（含锁屏），
-     * 用户才能当场知道"任务完成了"，而不是事后自己去翻通知栏。
-     * 渠道创建后重要性不可修改，因此这里换新 id 重建，并删掉旧的 LOW 渠道，
-     * 免得系统通知设置里留下一个再也不用的同名渠道。
-     */
-    private fun ensureResultChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_RESULT_ID,
-            "任务结果".tStatic(),
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "任务完成、失败或放弃时在这里给出结果；会以横幅弹出，不出声也不震动。".tStatic()
-            // 只用横幅提示，不出声也不震动：任务完成不该突然打断正在看手机的人。
-            setSound(null, null)
-            enableVibration(false)
-            // 锁屏也要看得见，否则黑屏状态下只剩一句"内容已隐藏"。
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        manager().createNotificationChannel(channel)
-        manager().deleteNotificationChannel(LEGACY_RESULT_CHANNEL_ID)
-    }
-
-    /**
      * 功能：取通知管理器
      * 参数：无
      * 返回：NotificationManager
@@ -421,16 +387,8 @@ class HandoffNotifier @Inject constructor(
         /** 「在主屏打开」按钮文案。 */
         val ACTION_OPEN_MAIN_LABEL: String get() = "主屏打开".tStatic()
 
-        /** 交接通知渠道标识。 */
-        // 渠道创建后属性不可修改（IMPORTANCE/VISIBILITY），改属性必须换 id 重建。
-        const val CHANNEL_ID = "mimir_handoff_v2"
-
-        /** 结果通知渠道标识。 */
-        // 渠道创建后重要性不可改，必须换 id 才能把 LOW 升成 HIGH；旧渠道建时删掉。
-        const val CHANNEL_RESULT_ID = RESULT_CHANNEL_ID
-
-        /** 旧的结果通知渠道标识（LOW 重要性），只用于删除。 */
-        const val LEGACY_RESULT_CHANNEL_ID = "mimir_result"
+        /** 记忆停用通知的固定 id：多次停用只保留最新一条，不堆积。 */
+        const val MEMORY_DISABLED_NOTIFICATION_ID = 7301
 
         /** 通知标识基数；与前台服务保活通知（1001）错开。 */
         const val NOTIFICATION_ID_BASE = 1100

@@ -1,13 +1,26 @@
 package com.neptine.mimir.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.KeyEvent
+import com.neptine.mimir.agent.TaskLauncher
 import com.neptine.mimir.core.contract.Bounds
+import com.neptine.mimir.core.contract.DisplayHandle
+import com.neptine.mimir.core.contract.DisplaySpec
+import com.neptine.mimir.data.db.dao.TaskDao
+import com.neptine.mimir.device.DeviceTransport
+import com.neptine.mimir.service.floating.FloatingBubbleController
+import com.neptine.mimir.service.floating.FloatingBubblePrefs
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 /**
  * 副屏控件树采集服务（设计文档 §2.2 / §2.3）。
@@ -15,17 +28,149 @@ import com.neptine.mimir.core.contract.Bounds
  * 这是唯一能按 displayId 拿到窗口树的入口（getWindowsOnAllDisplays，API 30+）；
  * 实现时必须按本任务副屏的 displayId 白名单过滤，主屏窗口不得进入快照、prompt 或日志。
  *
- * 骨架期只维护实例引用与最小回调，取树逻辑待设备层实现后接入。
+ * 同时承载主屏悬浮球：用 TYPE_ACCESSIBILITY_OVERLAY 在主屏绘制，不申请系统悬浮窗权限，
+ * 也不新增前台服务；悬浮球生命周期跟随本服务，设置页开关通过 [syncFloatingBubble] 控制。
+ * 显示规则：总开关关闭一律不显示；全局悬浮球开启时不论 Mimir 是否打开都保留；
+ * 否则只在 Mimir 最近任务还在时显示，用户划掉任务后隐藏，重新打开 Mimir 才恢复。
  */
+@AndroidEntryPoint
 class MimirAccessibilityService : AccessibilityService() {
 
+    @Inject
+    lateinit var taskLauncher: TaskLauncher
+
+    @Inject
+    lateinit var taskDao: TaskDao
+
+    @Inject
+    lateinit var deviceTransport: DeviceTransport
+
+    /** 悬浮球控制器；未启用时为 null。 */
+    private var bubble: FloatingBubbleController? = null
+
+    /** 进程内是否已记录“用户划掉/关闭了 Mimir 任务”；重新打开应用时复位。 */
+    private var appTaskClosed = false
+
     /**
-     * 功能：服务连接成功后登记实例
+     * 功能：服务连接成功后登记实例，并按偏好挂载悬浮球
      * 参数：无
      * 返回：无
      */
     override fun onServiceConnected() {
         instance = this
+        appTaskClosed = false
+        syncFloatingBubble()
+    }
+
+    /**
+     * 功能：按设置页开关与运行状态同步悬浮球（满足显示条件则挂载，否则移除）
+     * 参数：无
+     * 返回：无
+     *
+     * 无障碍服务尚未连接时只保存偏好，服务连接后会在这里自动恢复；
+     * 重复调用是幂等的。
+     */
+    fun syncFloatingBubble() {
+        if (shouldShowFloatingBubble()) {
+            val controller = bubble ?: FloatingBubbleController(
+                this,
+                taskLauncher,
+                taskDao,
+            ) { wakeMainDisplayInputFocus() }.also { bubble = it }
+            controller.attach()
+        } else {
+            bubble?.detach()
+        }
+    }
+
+    /**
+     * 功能：判断当前是否应该显示悬浮球
+     * 参数：无
+     * 返回：总开关开启且「全局开启或 Mimir 任务仍在」时为 true
+     */
+    private fun shouldShowFloatingBubble(): Boolean {
+        if (!FloatingBubblePrefs.isEnabled(this)) return false
+        if (FloatingBubblePrefs.isGlobal(this)) return true
+        return !appTaskClosed && hasRecentTask()
+    }
+
+    /**
+     * 功能：判断本应用是否还有最近任务
+     * 参数：无
+     * 返回：最近任务列表非空为 true；读不到时按无任务处理
+     *
+     * 进程被系统回收后无障碍服务自动重建时，用它区分“应用仍在后台”与“用户已划掉任务”，
+     * 保证非全局模式下划掉的任务不会因为服务重启又把悬浮球带回来。
+     */
+    private fun hasRecentTask(): Boolean {
+        val manager = getSystemService(ActivityManager::class.java) ?: return false
+        return runCatching { manager.appTasks.isNotEmpty() }.getOrDefault(false)
+    }
+
+    /**
+     * 功能：用户重新打开 Mimir 时恢复悬浮球显示判断
+     * 参数：无
+     * 返回：无
+     *
+     * 由 MainActivity.onStart 调用：清掉“任务已关闭”标记并按当前偏好同步挂载。
+     */
+    fun onAppOpened() {
+        appTaskClosed = false
+        syncFloatingBubble()
+    }
+
+    /**
+     * 功能：用户划掉最近任务时收起非全局悬浮球
+     * 参数：rootIntent 被移除任务的根意图（可为空）
+     * 返回：无
+     *
+     * 全局悬浮球开启时保持不动（由无障碍服务继续承载）；非全局时立即移除并记住
+     * 任务已关闭，避免无障碍服务被系统重启后悬浮球自己回来。
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        onMainTaskClosed()
+    }
+
+    /**
+     * 功能：Mimir 主任务被关闭时收起非全局悬浮球
+     * 参数：无
+     * 返回：无
+     *
+     * 由 onTaskRemoved 与 MainActivity.onDestroy（非配置变化销毁）共同触发：
+     * 部分 ROM 上划掉任务时进程仍被无障碍服务保活，服务收不到 onTaskRemoved，
+     * 需要靠 Activity 销毁兜底；全局悬浮球开启时保持不动。
+     */
+    fun onMainTaskClosed() {
+        appTaskClosed = true
+        if (!FloatingBubblePrefs.isGlobal(this)) {
+            bubble?.detach()
+        }
+    }
+
+    /**
+     * 功能：把系统输入焦点从保留的副屏拉回主屏
+     * 参数：无
+     * 返回：无
+     *
+     * 任务结束保留结果页时，系统顶层焦点仍停在虚拟屏（mTopFocusedDisplayId 指向副屏），
+     * 主屏上的改字窗拿不到输入焦点与输入法。向主屏注入一次无副作用按键即可让窗口管理器
+     * 把焦点切回主屏；KEYCODE_UNKNOWN 不触发任何前台应用动作。
+     */
+    private suspend fun wakeMainDisplayInputFocus() {
+        val mainDisplay = DisplayHandle(DISPLAY_MAIN, 0L, DisplaySpec())
+        runCatching { deviceTransport.inputs.key(mainDisplay, KeyEvent.KEYCODE_UNKNOWN) }
+            .onFailure { Log.w(TAG, "唤醒主屏输入焦点失败", it) }
+    }
+
+    /**
+     * 功能：屏幕方向或尺寸变化时同步悬浮球位置
+     * 参数：newConfig 新配置
+     * 返回：无
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        bubble?.onConfigurationChanged()
     }
 
     /**
@@ -297,11 +442,23 @@ class MimirAccessibilityService : AccessibilityService() {
         text.filterNot { it.isWhitespace() }.lowercase()
 
     /**
-     * 功能：服务销毁时清理实例引用
+     * 功能：服务被系统解绑时先移除悬浮球窗口
+     * 参数：intent 解绑意图
+     * 返回：是否保留重连绑定（沿用父类行为）
+     */
+    override fun onUnbind(intent: Intent?): Boolean {
+        bubble?.detach()
+        return super.onUnbind(intent)
+    }
+
+    /**
+     * 功能：服务销毁时移除悬浮球并清理实例引用
      * 参数：无
      * 返回：无
      */
     override fun onDestroy() {
+        bubble?.detach()
+        bubble = null
         instance = null
         super.onDestroy()
     }

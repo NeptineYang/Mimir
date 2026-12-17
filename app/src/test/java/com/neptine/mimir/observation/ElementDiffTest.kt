@@ -6,7 +6,9 @@ import com.neptine.mimir.core.contract.TargetFingerprint
 import com.neptine.mimir.core.contract.TargetMode
 import com.neptine.mimir.core.contract.UiElement
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -93,8 +95,79 @@ class ElementDiffTest {
         resourceId = resourceId,
     )
 
+    /**
+     * 功能：构造一个纯文本节点（计算器显示区、时钟这类不可点元素）
+     * 参数：text 文本；resourceId 资源 ID
+     * 返回：文本模式元素
+     */
+    private fun label(text: String, resourceId: String): UiElement = element(
+        text = text,
+        resourceId = resourceId,
+        bounds = Bounds(0, 0, 200, 80),
+    ).copy(className = "android.widget.TextView", clickable = false)
+
+    /** 只有显示区文案变化（数字键盘）也算页面变了，但不是结构变化。 */
+    @Test
+    fun displayLabelChangeCountsAsAnyChangeOnly() {
+        val before = listOf(label("1", DISPLAY_ID), element("2", KEY_ID, Bounds(0, 200, 100, 300)))
+        val after = listOf(label("12", DISPLAY_ID), element("2", KEY_ID, Bounds(0, 200, 100, 300)))
+
+        val diff = ElementDiff.between(before, after)
+
+        assertFalse(diff.structuralChange)
+        assertTrue(diff.anyChange)
+        assertEquals(1, diff.labelChanged.size)
+    }
+
+    /** 时钟与页码每帧都变，不能算页面变化，否则任何点击都会被判成生效。 */
+    @Test
+    fun volatileLabelsAreIgnored() {
+        val before = listOf(label("12:30", CLOCK_ID), label("1/5", PAGER_ID))
+        val after = listOf(label("12:31", CLOCK_ID), label("2/5", PAGER_ID))
+
+        val diff = ElementDiff.between(before, after)
+
+        assertEquals(0, diff.labelChanged.size)
+        assertFalse(diff.anyChange)
+    }
+
+    /** 被点的目标自己换了文案时仍然要标出来。 */
+    @Test
+    fun targetLabelChangeIsStillDetected() {
+        val fingerprint = TargetFingerprint(
+            mode = TargetMode.TREE,
+            anchorLevel = AnchorLevel.A1,
+            resourceId = SEND_ID,
+            text = "发送",
+            className = "android.widget.Button",
+            bounds = Bounds(0, 0, 100, 100),
+        )
+        val before = listOf(element("发送", SEND_ID, Bounds(0, 0, 100, 100)))
+        val after = listOf(element("发送中", SEND_ID, Bounds(0, 0, 100, 100)))
+
+        val diff = ElementDiff.between(before, after, fingerprint)
+
+        assertTrue(diff.targetChanged)
+        assertTrue(diff.anyChange)
+    }
+
     private companion object {
         /** 小红书等混淆包常见的复用资源 ID。 */
         const val OBFUSCATED_ID = "com.xingin.xhs:id/0_resource_name_obfuscated"
+
+        /** 计算器显示区。 */
+        const val DISPLAY_ID = "com.miui.calculator:id/display"
+
+        /** 计算器数字键。 */
+        const val KEY_ID = "com.miui.calculator:id/key_2"
+
+        /** 状态栏时钟。 */
+        const val CLOCK_ID = "com.android.systemui:id/clock"
+
+        /** 轮播页码。 */
+        const val PAGER_ID = "com.android.systemui:id/page_indicator"
+
+        /** 发送按钮。 */
+        const val SEND_ID = "com.tencent.mm:id/send"
     }
 }

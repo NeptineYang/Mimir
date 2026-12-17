@@ -16,6 +16,7 @@ import com.neptine.mimir.data.remote.ChatOptions
 import com.neptine.mimir.data.remote.ChatUsage
 import com.neptine.mimir.data.remote.LlmClient
 import javax.inject.Inject
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -304,7 +305,13 @@ class Planner @Inject constructor(
             ),
             // 规划要在没有界面的情况下拆步骤、写后置条件，值得比单步决策更强的推理；
             // 但同样要设上限，否则一次规划的长尾会把整轮请求拖到超时。
-            options = ChatOptions(reasoningEffort = reasoningEffort, maxTokens = maxTokens),
+            // 强制 JSON：推理模型（DeepSeek flash 等）会把思考 token 算进输出上限，
+            // 不锁 JSON 时容易在 JSON 中途被截断（美团点餐任务实测）。
+            options = ChatOptions(
+                reasoningEffort = reasoningEffort,
+                maxTokens = maxTokens,
+                forceJson = true,
+            ),
         )
         return PlannerReply(
             content = response.choices.firstOrNull()?.message?.content.orEmpty(),
@@ -375,7 +382,8 @@ class Planner @Inject constructor(
         const val SPEC_REASONING_EFFORT = "low"
 
         /** 任务解析输出上限：一段几百字节的 JSON 足够。 */
-        const val SPEC_MAX_TOKENS = 512
+        /** 任务解析的输出上限：推理模型的思考 token 也算在内，512 会在 JSON 中途截断（美团实测）。 */
+        const val SPEC_MAX_TOKENS = 2048
 
         /** 送给模型的候选包名上限；整机几百个包名会挤爆上下文。 */
         const val MAX_PACKAGES = 120
@@ -415,17 +423,60 @@ internal fun JsonObject.stringList(key: String): List<String> =
 /** 从模型输出里截取 JSON 对象的公共小工具。 */
 internal object LlmJson {
     /**
-     * 功能：截出原始输出里的第一个 JSON 对象
-     * 参数：raw 模型原始输出
+     * 功能：截出原始输出里的第一个合法 JSON 对象
+     * 参数：raw 模型原始输出；json 解析器（默认严格配置，动作协议传宽松配置）
      * 返回：解析后的对象；找不到或不合法时为 null
+     *
+     * 不能拿 `lastIndexOf('}')` 截尾：模型偶尔在结尾多写一个 `}`（2026-12-16 浏览器搜索实测
+     * `{"action":"input","point":{"x":300,"y":71},"text":"百奢丽公司"}}`），多带一个括号会让
+     * 整段解析失败并被当成"输出里没有 JSON 对象"，连续两次即任务 FAILED。
+     * 改为从每个 `{` 起按括号深度找配对 `}`（跳过字符串与转义），第一个能解析成功的对象即返回。
      */
-    fun extract(raw: String): JsonObject? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return runCatching {
-            kotlinx.serialization.json.Json.parseToJsonElement(raw.substring(start, end + 1)).jsonObject
-        }.getOrNull()
+    fun extract(raw: String, json: Json = Json): JsonObject? {
+        var searchFrom = 0
+        while (true) {
+            val start = raw.indexOf('{', searchFrom)
+            if (start < 0) return null
+            val end = matchingBraceEnd(raw, start)
+            if (end > start) {
+                val parsed = runCatching {
+                    json.parseToJsonElement(raw.substring(start, end + 1)).jsonObject
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            searchFrom = start + 1
+        }
+    }
+
+    /**
+     * 功能：找与起始 `{` 配对的 `}` 下标
+     * 参数：raw 原始文本；start 起始 `{` 的下标
+     * 返回：配对 `}` 的下标；括号不配对时为 -1
+     */
+    private fun matchingBraceEnd(raw: String, start: Int): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in start until raw.length) {
+            val ch = raw[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return index
+                    }
+                }
+            }
+        }
+        return -1
     }
 }
 
@@ -442,12 +493,12 @@ private val SPEC_SYSTEM_PROMPT = """
 1. package 只能取用户消息里列出的包名，不得编造。
 2. 参数不确定就不要猜；宁可留空。
 3. 不得把"下单"扩大成"付款"。
-4. requiredFields 必须是**任务完成时页面上真的能看到的文本片段**（如「我的设备」「订单已提交」「黄焖鸡米饭」），
-   最多 3 项；不要写 currentScreen、status、page 这类字段名或变量名——那些在界面上读不到，
-   会让完成校验必然失败。想不出可核对的文本就留空数组。
-5. **以界面语言为准，不要翻译用户原话**。用户用英文提问而界面是中文时，字段仍然要写界面上的中文文本
+4. requiredFields 是给完成判定员的参考提示（不是硬门槛），最多 3 项；
+   优先写**任务完成时页面上真的能看到的文本片段**（如「我的设备」「订单已提交」「黄焖鸡米饭」）。
+   不要写 currentScreen、status、page 这类字段名或变量名；想不出可核对的文本就留空数组。
+5. **以界面语言为准，不要翻译用户原话**。用户用英文提问而界面是中文时，字段仍然写界面上的中文文本
    （例如小米设置里是「我的设备」「OS 版本」，不是 "About phone" / "MIUI version"）；
-   本地断言按字面匹配，写英文等于把一次成功的任务判成不符。
+   写错只是削弱提示作用，不会让任务失败，但会增加判定误差。
 """.trimIndent()
 
 /** 计划生成系统提示。 */

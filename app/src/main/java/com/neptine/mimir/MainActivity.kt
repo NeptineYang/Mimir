@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import com.neptine.mimir.device.selfhost.PrivilegeMonitor
+import com.neptine.mimir.service.MimirAccessibilityService
 import com.neptine.mimir.ui.MimirApp
 import com.neptine.mimir.ui.i18n.LanguagePrefs
 import com.neptine.mimir.ui.i18n.UiLanguageState
@@ -40,6 +41,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         privilege.refresh()
+        // 用户重新打开 Mimir：非全局模式下恢复悬浮球显示（此前划掉任务时已收起）
+        MimirAccessibilityService.instance?.onAppOpened()
     }
 
     /**
@@ -100,6 +103,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingTakeover.value = intent.getStringExtra(EXTRA_TAKEOVER_TASK_ID)
+    }
+
+    /**
+     * 功能：主界面销毁时通知无障碍服务（任务被划掉/关闭时非全局悬浮球要收起）
+     * 参数：无
+     * 返回：无
+     *
+     * 配置变化导致的重建不算关闭应用，跳过；进程被杀时无障碍服务重建会按最近任务判断。
+     */
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            MimirAccessibilityService.instance?.onMainTaskClosed()
+        }
+        super.onDestroy()
     }
 
     companion object {

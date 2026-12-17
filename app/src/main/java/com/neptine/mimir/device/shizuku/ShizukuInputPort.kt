@@ -29,15 +29,17 @@ class ShizukuInputPort(private val shell: ShellSession) : InputPort {
 
     /**
      * 功能：在副屏执行一次滑动
-     * 参数：handle 建屏句柄；path 轨迹点（原生像素）
+     * 参数：handle 建屏句柄；path 轨迹点（原生像素）；durationMs 总时长（毫秒）
      * 返回：系统是否接受全部事件
      */
-    override suspend fun swipe(handle: DisplayHandle, path: List<Point>): Boolean {
+    override suspend fun swipe(handle: DisplayHandle, path: List<Point>, durationMs: Long): Boolean {
         if (path.size < 2) return false
         return withContext(Dispatchers.IO) {
             val xs = FloatArray(path.size) { path[it].x.toFloat() }
             val ys = FloatArray(path.size) { path[it].y.toFloat() }
-            shell.require().swipe(handle.displayId, xs, ys, DEFAULT_SWIPE_MS)
+            // 0 是"未指定"的占位值；注入层不接受零时长，否则一次 MOVE 都不发
+            val totalMs = if (durationMs > 0) durationMs else DEFAULT_SWIPE_MS
+            shell.require().swipe(handle.displayId, xs, ys, totalMs)
         }
     }
 

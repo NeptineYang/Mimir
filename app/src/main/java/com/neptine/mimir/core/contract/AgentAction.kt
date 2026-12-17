@@ -17,8 +17,12 @@ sealed interface AgentAction {
      * @property elementId 树模式下的元素编号 #N；纯视觉模式为空
      * @property normX 纯视觉模式的相对横坐标（0–1000）
      * @property normY 纯视觉模式的相对纵坐标（0–1000）
-     * @property text 文本动作的正文；凭据动作里是 credential_id（不是密码本体）
+     * @property text 文本动作的正文；凭据动作里是 credential_id（不是密码本体）；
+     *       scroll_to 里是滚轮的目标数值（如 "00"）
      * @property swipePath 滑动轨迹（原生像素）；非滑动动作为空
+     * @property swipeDurationMs 滑动总时长（毫秒）；0 表示用注入层默认值。
+     *           滚轮类控件需要慢速小距离，模型可按 duration 控制每滑走几格
+     * @property swipeRepeat 同一轨迹连续做几次（1–6）；滚轮大跨度甩动用
      * @property stepDone 本动作同时完成了当前计划步骤（"边做边声明"）
      * @property stepSummary 步骤完成说明；与 [stepDone] 一起使用时写进审计
      */
@@ -31,6 +35,8 @@ sealed interface AgentAction {
         val normY: Int? = null,
         val text: String? = null,
         val swipePath: List<Point> = emptyList(),
+        val swipeDurationMs: Long = 0L,
+        val swipeRepeat: Int = 1,
         val stepDone: Boolean = false,
         val stepSummary: String? = null,
     ) : AgentAction
@@ -84,6 +90,15 @@ enum class ActionKind {
     HOME,
     LAUNCH,
     WAIT,
+
+    /**
+     * 把数值滚轮调到指定值（设计文档 §1.3 / §2.2）。
+     *
+     * 模型只给元素编号与目标数值（如分钟 "00"），本地按当前值算最短差值，
+     * 连续甩动并回读实时值，命中即停。小米时间滚轮的刻度精度靠手势很难一次到位，
+     * 交给本地闭环比模型逐步微调可靠。
+     */
+    SCROLL_TO,
 
     /**
      * 使用一条已保存的普通登录密码（设计文档 §2.5.8）。

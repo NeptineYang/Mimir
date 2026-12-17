@@ -73,7 +73,7 @@ class ConsistentObservationAssembler(
             captureSource = captured.source,
             nativeWidth = handle.spec.width,
             nativeHeight = handle.spec.height,
-            coordinateMapVersion = COORDINATE_MAP_VERSION,
+            coordinateMapVersion = coordinateMapVersionOf(handle),
             capturedAt = System.currentTimeMillis(),
             mode = if (blockedTree && ocrBranch.isNotEmpty()) ObservationMode.VISION_ONLY else ObservationMode.TREE,
             overlay = TransientOverlayClassifier.classify(if (blockedTree) ocrBranch else numbered),
@@ -113,7 +113,7 @@ class ConsistentObservationAssembler(
             captureSource = captured.source,
             nativeWidth = handle.spec.width,
             nativeHeight = handle.spec.height,
-            coordinateMapVersion = COORDINATE_MAP_VERSION,
+            coordinateMapVersion = coordinateMapVersionOf(handle),
             capturedAt = now,
             mode = ObservationMode.VISION_ONLY,
         )
@@ -166,14 +166,22 @@ class ConsistentObservationAssembler(
             }
     }
 
+    /**
+     * 功能：按当前副屏参数生成坐标映射版本串
+     * 参数：handle 建屏句柄
+     * 返回：形如 native-1080x2400-v2 的版本标识
+     *
+     * 副屏参数现在跟随主屏（§2.2.1），不能再写死 1080×2400；
+     * 该串只用于审计与排查，坐标换算本身按 handle.spec 做。
+     */
+    private fun coordinateMapVersionOf(handle: DisplayHandle): String =
+        "native-${handle.spec.width}x${handle.spec.height}-v2"
+
     private companion object {
         /** OCR 元素的类名标记，审计与 prompt 用它区分"识别出来的字"和"真实控件"。 */
         const val OCR_CLASS_NAME = "OcrText"
 
         /** OCR 诊断日志标签；与 MimirTap 对照可确认元素包围盒和实际落点。 */
         const val OCR_TAG = "MimirOcr"
-
-        /** 坐标映射规则版本：模型图像尺寸 → 原生副屏尺寸的换算前提（§2.3.1）。 */
-        const val COORDINATE_MAP_VERSION = "native-540x1200-v1"
     }
 }

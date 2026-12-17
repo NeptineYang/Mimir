@@ -86,18 +86,6 @@ object AdbPairingHub {
     }
 
     /**
-     * 功能：记录"没有通知权限、无法弹出配对输入框"
-     * 参数：无
-     * 返回：无
-     */
-    fun reportNotificationBlocked() {
-        _state.value = _state.value.copy(
-            busy = false,
-            result = "通知权限未开启，配对码没有地方输入；请先允许 Mimir 发送通知。".tStatic(),
-        )
-    }
-
-    /**
      * 功能：跑完整条配对链路（阻塞，调用方负责放到 IO 线程）
      * 参数：context 应用上下文；code 系统对话框里的 6 位配对码
      * 返回：null 表示成功；否则是给界面/通知看的失败原因

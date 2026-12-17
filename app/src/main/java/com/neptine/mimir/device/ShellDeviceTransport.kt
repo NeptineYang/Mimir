@@ -1,6 +1,7 @@
 package com.neptine.mimir.device
 
 import com.neptine.mimir.device.shizuku.ShizukuActivityPort
+import com.neptine.mimir.device.shizuku.ShizukuAppOpsPort
 import com.neptine.mimir.device.shizuku.ShizukuDisplayPort
 import com.neptine.mimir.device.shizuku.ShizukuImePort
 import com.neptine.mimir.device.shizuku.ShizukuInputPort
@@ -40,6 +41,9 @@ class ShellDeviceTransport @Inject constructor(
 
     /** 应用枚举端口。 */
     override val packages: PackagePort = ShizukuPackagePort(session)
+
+    /** 应用操作端口；任务期静音目标 App 振动。 */
+    override val appOps: AppOpsPort = ShizukuAppOpsPort(session)
 
     /**
      * 功能：判断当前是否有可用的特权服务

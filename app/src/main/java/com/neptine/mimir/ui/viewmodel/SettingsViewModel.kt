@@ -4,7 +4,6 @@ import com.neptine.mimir.ui.i18n.tStatic
 import android.content.Context
 import android.os.Build
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neptine.mimir.device.selfhost.AdbPairingHub
@@ -12,12 +11,11 @@ import com.neptine.mimir.device.selfhost.PrivilegeMonitor
 import com.neptine.mimir.device.selfhost.PrivilegeStatus
 import com.neptine.mimir.device.selfhost.ShellBridge
 import com.neptine.mimir.device.selfhost.ShellLauncher
-import com.neptine.mimir.service.PrivilegeNotifier
 import com.neptine.mimir.data.config.HealthResult
 import com.neptine.mimir.data.config.ModelConfigRepository
 import com.neptine.mimir.data.config.ModelHealthChecker
 import com.neptine.mimir.data.db.dao.ConfigDao
-import com.neptine.mimir.data.db.dao.MemoryDao
+import com.neptine.mimir.data.db.dao.MemorySkillDao
 import com.neptine.mimir.data.db.dao.TaskDao
 import com.neptine.mimir.data.db.entity.CapabilityEntity
 import com.neptine.mimir.device.CapabilityProbe
@@ -25,6 +23,8 @@ import com.neptine.mimir.device.DeviceTransport
 import com.neptine.mimir.observation.AuditCleanupResult
 import com.neptine.mimir.observation.AuditStorageJanitor
 import com.neptine.mimir.observation.AuditStorageUsage
+import com.neptine.mimir.service.MimirAccessibilityService
+import com.neptine.mimir.service.floating.FloatingBubblePrefs
 import com.neptine.mimir.ui.onboarding.Onboarding
 import com.neptine.mimir.ui.permission.PermissionReader
 import com.neptine.mimir.ui.permission.PermissionStatus
@@ -94,12 +94,14 @@ data class SettingsUiState(
     val accessibility: PermissionStatus,
     val notifications: PermissionStatus,
     /**
-     * 结果通知的"悬浮通知"是否可用。
+     * 省电策略是否已设为「不受限制」。
      *
-     * 与"通知"权限分开：权限只保证通知能进通知栏，
-     * 这一项才决定任务完成时横幅会不会真的弹到屏幕上。
+     * 系统省电会冻结或断开后台应用的网络，壳进程因此拉不起来或连接中断；
+     * 这一项决定「特权服务被系统回收」时，用户能不能照着提示恢复。
      */
-    val resultBanner: PermissionStatus,
+    val battery: PermissionStatus,
+    /** 麦克风权限：悬浮球按住说话需要。 */
+    val microphone: PermissionStatus,
     val capabilities: List<CapabilityRow>,
     val model: ModelSummary?,
     val modelLoaded: Boolean,
@@ -139,6 +141,10 @@ data class SettingsUiState(
     val serviceReady: Boolean = false,
     /** 壳进程启动状态。 */
     val service: ShellServiceState = ShellServiceState(),
+    /** 悬浮球总开关；默认开启。 */
+    val floatingBubbleEnabled: Boolean = true,
+    /** 全局悬浮球开关；默认关闭（跟随 Mimir，划掉任务即隐藏）。 */
+    val floatingBubbleGlobal: Boolean = false,
 )
 
 /**
@@ -160,6 +166,26 @@ private data class PrivilegeUiBundle(
 )
 
 /**
+ * 设置页里矩阵、语音自检、存储与悬浮球开关四路状态的打包。
+ *
+ * 外层 combine 已有 5 路参数上限，把这几路先合成一个数据类，
+ * 避免落到 `Array<Any>` 的 vararg 重载上。
+ *
+ * @property matrix 按 App 能力矩阵状态
+ * @property asr 语音自检状态
+ * @property storage 存储清理状态
+ * @property floatingEnabled 悬浮球总开关
+ * @property floatingGlobal 全局悬浮球开关
+ */
+private data class AuxUiBundle(
+    val matrix: MatrixState,
+    val asr: AsrTestState,
+    val storage: StorageState,
+    val floatingEnabled: Boolean,
+    val floatingGlobal: Boolean,
+)
+
+/**
  * 特权服务（壳进程）的启动状态。
  *
  * @property starting 是否正在拉起
@@ -177,7 +203,7 @@ data class ShellServiceState(
 class SettingsViewModel @Inject constructor(
     private val configDao: ConfigDao,
     private val taskDao: TaskDao,
-    private val memoryDao: MemoryDao,
+    private val skillDao: MemorySkillDao,
     private val transport: DeviceTransport,
     private val permissions: PermissionReader,
     private val probe: CapabilityProbe,
@@ -198,6 +224,8 @@ class SettingsViewModel @Inject constructor(
     private val asrFlow = MutableStateFlow(AsrTestState())
     private val storageFlow = MutableStateFlow(StorageState())
     private val serviceFlow = MutableStateFlow(ShellServiceState())
+    private val floatingFlow = MutableStateFlow(FloatingBubblePrefs.isEnabled(context))
+    private val floatingGlobalFlow = MutableStateFlow(FloatingBubblePrefs.isGlobal(context))
 
     init {
         // 配对可能发生在通知栏（另一个执行者），进页面时先对齐一次真实状态。
@@ -226,7 +254,8 @@ class SettingsViewModel @Inject constructor(
                 privilege = current.privilege,
                 accessibility = current.accessibility,
                 notifications = current.notifications,
-                resultBanner = current.resultBanner,
+                battery = current.battery,
+                microphone = current.microphone,
                 capabilities = capabilities.map { it.toRow() },
                 model = modelSection.summary,
                 modelLoaded = modelSection.loaded,
@@ -241,9 +270,15 @@ class SettingsViewModel @Inject constructor(
                 guideVisible = guideVisible,
             )
         },
-        matrixFlow,
-        asrFlow,
-        storageFlow,
+        combine(
+            matrixFlow,
+            asrFlow,
+            storageFlow,
+            floatingFlow,
+            floatingGlobalFlow,
+        ) { matrix, asr, storage, floatingEnabled, floatingGlobal ->
+            AuxUiBundle(matrix, asr, storage, floatingEnabled, floatingGlobal)
+        },
         combine(
             AdbPairingHub.state,
             shellBridge.ready,
@@ -252,17 +287,22 @@ class SettingsViewModel @Inject constructor(
         ) { adb, ready, service, privilegeStatus ->
             PrivilegeUiBundle(adb, ready, service, privilegeStatus)
         },
-    ) { base, matrix, asr, storage, bundle ->
+    ) { base, aux, bundle ->
         base.copy(
-            appMatrix = matrix.items,
-            appMatrixLoading = matrix.loading,
-            launchableCount = matrix.launchableCount,
-            launchabilityKnown = matrix.launchabilityKnown,
-            asrTesting = asr.testing,
-            asrResult = asr.result,
-            storage = storage.usage,
-            storageClearing = storage.clearing,
-            storageCleared = storage.cleared,
+            // 特权服务的权限状态由实时状态派生。权限快照只在页面恢复时重读，
+            // 壳进程在页面停留期间接入时，快照里的旧结论会让对勾、颜色和按钮停在"未就绪"。
+            privilege = permissions.privilegePermission(bundle.privilegeStatus),
+            appMatrix = aux.matrix.items,
+            appMatrixLoading = aux.matrix.loading,
+            launchableCount = aux.matrix.launchableCount,
+            launchabilityKnown = aux.matrix.launchabilityKnown,
+            asrTesting = aux.asr.testing,
+            asrResult = aux.asr.result,
+            storage = aux.storage.usage,
+            storageClearing = aux.storage.clearing,
+            storageCleared = aux.storage.cleared,
+            floatingBubbleEnabled = aux.floatingEnabled,
+            floatingBubbleGlobal = aux.floatingGlobal,
             adb = bundle.adb,
             serviceReady = bundle.ready,
             service = bundle.service,
@@ -277,7 +317,8 @@ class SettingsViewModel @Inject constructor(
                 privilege = permissionFlow.value.privilege,
                 accessibility = permissionFlow.value.accessibility,
                 notifications = permissionFlow.value.notifications,
-                resultBanner = permissionFlow.value.resultBanner,
+                battery = permissionFlow.value.battery,
+                microphone = permissionFlow.value.microphone,
                 capabilities = emptyList(),
                 model = null,
                 modelLoaded = false,
@@ -290,6 +331,8 @@ class SettingsViewModel @Inject constructor(
                 modelTesting = false,
                 modelTestResult = null,
                 guideVisible = guideFlow.value,
+                floatingBubbleEnabled = floatingFlow.value,
+                floatingBubbleGlobal = floatingGlobalFlow.value,
             ),
         )
 
@@ -335,12 +378,39 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * 功能：重新读取三项权限状态
+     * 功能：重新读取权限状态
      * 参数：无
      * 返回：无
      */
     fun refreshPermissions() {
         permissionFlow.value = permissions.snapshot()
+    }
+
+    /**
+     * 功能：打开或关闭悬浮球
+     * 参数：enabled 是否启用
+     * 返回：无
+     *
+     * 先落盘再通知无障碍服务即时挂载/移除；无障碍服务尚未连接时只保存偏好，
+     * 等无障碍服务重新连接后自动按偏好恢复。
+     */
+    fun setFloatingBubbleEnabled(enabled: Boolean) {
+        FloatingBubblePrefs.setEnabled(context, enabled)
+        floatingFlow.value = enabled
+        MimirAccessibilityService.instance?.syncFloatingBubble()
+    }
+
+    /**
+     * 功能：打开或关闭全局悬浮球
+     * 参数：global 是否在关闭 Mimir 后仍保留悬浮球
+     * 返回：无
+     *
+     * 仅在总开关开启时可切换；先落盘再通知无障碍服务即时挂载/移除。
+     */
+    fun setFloatingBubbleGlobal(global: Boolean) {
+        FloatingBubblePrefs.setGlobal(context, global)
+        floatingGlobalFlow.value = global
+        MimirAccessibilityService.instance?.syncFloatingBubble()
     }
 
     /**
@@ -372,7 +442,7 @@ class SettingsViewModel @Inject constructor(
             val launchableSet = launchable.getOrDefault(emptyList()).toSet()
             val known = launchable.isSuccess
             val tasks = runCatching { taskDao.packageStats() }.getOrDefault(emptyList())
-            val memories = runCatching { memoryDao.packageStats() }.getOrDefault(emptyList())
+            val memories = runCatching { skillDao.packageStats() }.getOrDefault(emptyList())
             val rows = (tasks.map { it.packageName } + memories.map { it.packageName })
                 .distinct()
                 .map { packageName ->
@@ -446,41 +516,6 @@ class SettingsViewModel @Inject constructor(
         manager.getApplicationLabel(manager.getApplicationInfo(packageName, 0)).toString()
     }.getOrDefault(packageName)
 
-    fun fixPrivilege() {
-        // 环境状态可能停在 SERVICE_DEAD（曾经就绪过），先按真实环境刷新；
-        // 否则未配对时会一直走 ensureStarted 的静默早退，按钮看起来点了没反应。
-        privilege.refresh()
-        if (!AdbPairingHub.state.value.paired) {
-            startPairing()
-            return
-        }
-        when (privilege.status.value) {
-            PrivilegeStatus.NO_WIFI -> permissions.openWifiSettings()
-            PrivilegeStatus.WIRELESS_OFF -> permissions.openDeveloperOptions()
-            PrivilegeStatus.NEED_PAIR -> startPairing()
-            PrivilegeStatus.PAIRED_IDLE, PrivilegeStatus.SERVICE_DEAD -> privilege.ensureStarted()
-            PrivilegeStatus.STARTING, PrivilegeStatus.READY -> Unit
-        }
-    }
-
-    /**
-     * 功能：发出一条配对通知，等用户在通知栏输入配对码（0.3.5 实验入口）
-     * 参数：无
-     * 返回：无；结果写进 [AdbPairingHub.state]
-     *
-     * 为什么不在应用内弹输入框：HyperOS 在设置失去前台的瞬间就销毁系统的配对对话框，
-     * 配对端口随之关闭。通知栏输入不切前台，对话框与端口都活着。
-     */
-    fun startPairing() {
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-            Log.w(TAG, "notifications disabled, cannot show pairing prompt")
-            // 没有通知权限就没有输入入口，直接把原因摆到界面上，不让按钮看起来"点了没反应"。
-            AdbPairingHub.reportNotificationBlocked()
-            return
-        }
-        PrivilegeNotifier(context).prompt()
-    }
-
     /**
      * 功能：拉起壳进程（自建特权通道）
      * 参数：无
@@ -495,6 +530,9 @@ class SettingsViewModel @Inject constructor(
                 starting = false,
                 error = result.exceptionOrNull()?.message,
             )
+            // 配对失效时 start() 会清掉旧密钥；同步一次特权状态，
+            // 界面才能从「已配对」切到「还没配对」而不是两行互相矛盾的提示。
+            if (!AdbPairingHub.state.value.paired) privilege.refresh()
         }
     }
 
@@ -526,16 +564,12 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * 功能：打开结果通知渠道的设置页并刷新权限快照
+     * 功能：打开系统的省电设置，引导把省电策略设为「无限制」
      * 参数：无
      * 返回：无
-     *
-     * 跳页前先刷新一次：用户可能在系统里改完开关再回来，
-     * 页面停留期间的状态必须能反映真实渠道状态，否则提示会一直挂着"去开启"。
      */
-    fun openResultBannerSettings() {
-        permissions.openResultChannelSettings()
-        refreshPermissions()
+    fun openBatterySettings() {
+        permissions.openBatterySettings()
     }
 
     /**
